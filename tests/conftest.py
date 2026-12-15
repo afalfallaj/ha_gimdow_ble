@@ -136,7 +136,8 @@ class _LockEntity(_Entity):
 
 _ha_bluetooth_match = MagicMock()
 _ha_bluetooth_match.ADDRESS = "address"
-_ha_bluetooth_match.BluetoothCallbackMatcher = MagicMock()
+_ha_bluetooth_match.CONNECTABLE = "connectable"
+_ha_bluetooth_match.BluetoothCallbackMatcher = MagicMock(side_effect=lambda d: d)
 
 # ---------------------------------------------------------------------------
 # homeassistant stub tree

@@ -482,3 +482,21 @@ class TestSendCommandWaitStateEcho:
         initial_cb_count = len(dev._callbacks)
         await dev.send_command_wait_state_echo(46, True, 47, timeout=0.05)
         assert len(dev._callbacks) == initial_cb_count
+
+
+# ---------------------------------------------------------------------------
+# TestBleDeviceCallbackInit
+# ---------------------------------------------------------------------------
+
+
+class TestBleDeviceCallbackInit:
+    def test_ble_device_callback_defaults_to_none(self) -> None:
+        dev = _make_device()
+        assert dev._ble_device_callback is None
+
+    def test_ble_device_callback_is_stored(self) -> None:
+        ble_device = MagicMock()
+        ble_device.address = "AA:BB:CC:DD:EE:FF"
+        cb = MagicMock(return_value=ble_device)
+        dev = GimdowBLEDevice(MagicMock(), ble_device, ble_device_callback=cb)
+        assert dev._ble_device_callback is cb

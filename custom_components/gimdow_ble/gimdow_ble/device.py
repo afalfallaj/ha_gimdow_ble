@@ -9,6 +9,7 @@ diagnostic snapshot helper.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import hashlib
 import logging
 from typing import Any
@@ -42,11 +43,14 @@ class GimdowBLEDevice(GimdowBLEConnection, GimdowBLEProtocol):
         device_manager: AbstractGimdowBLEDeviceManager,
         ble_device: BLEDevice,
         advertisement_data: AdvertisementData | None = None,
+        *,
+        ble_device_callback: Callable[[], BLEDevice | None] | None = None,
     ) -> None:
         # --- Device identity (must be set before _init_connection checks address) ---
         self._device_manager = device_manager
         self._ble_device = ble_device
         self._advertisement_data = advertisement_data
+        self._ble_device_callback = ble_device_callback
 
         # --- Mixin initialisers ---
         self._init_connection()

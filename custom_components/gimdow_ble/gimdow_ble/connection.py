@@ -309,15 +309,29 @@ class GimdowBLEConnection:
 
     async def _establish_ble_connection(self) -> BleakClientWithServiceCache | None:
         """Call establish_connection and return the client, or None on failure."""
+        def _get_fresh_ble_device() -> BLEDevice:
+            cb = getattr(self, "_ble_device_callback", None)
+            if cb:
+                if fresh := cb():
+                    self._ble_device = fresh
+            return self._ble_device
+
         try:
-            _LOGGER.debug("%s: Connecting; RSSI: %s", self.address, self.rssi)
+            ble_device = _get_fresh_ble_device()
+            source = (getattr(ble_device, "details", None) or {}).get("source", "auto")
+            _LOGGER.debug(
+                "%s: Connecting via adapter %s; RSSI: %s",
+                self.address,
+                source,
+                self.rssi,
+            )
             client = await establish_connection(
                 BleakClientWithServiceCache,
-                self._ble_device,
+                ble_device,
                 self.address,
                 self._disconnected,
                 use_services_cache=True,
-                ble_device_callback=lambda: self._ble_device,
+                ble_device_callback=_get_fresh_ble_device,
             )
         except asyncio.CancelledError:
             raise

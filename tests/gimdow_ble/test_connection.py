@@ -904,3 +904,79 @@ class TestExecuteForcedDisconnect:
         conn._client = mock_client
         await conn._execute_forced_disconnect()
         assert conn._client is None
+
+
+# ---------------------------------------------------------------------------
+# TestEstablishBleConnectionCallback
+# ---------------------------------------------------------------------------
+
+
+class TestEstablishBleConnectionCallback:
+    async def test_uses_ble_device_callback_for_initial_connect_and_retry(self) -> None:
+        conn = _make_full_stub()
+        stale_device = MagicMock(name="stale_device", details={"source": "99:88:77:66:55:44"})
+        fresh_device = MagicMock(name="fresh_device", details={"source": "11:22:33:44:55:66"})
+        retry_device = MagicMock(name="retry_device", details={"source": "11:22:33:44:55:66"})
+        conn._ble_device = stale_device
+
+        cb = MagicMock(side_effect=[fresh_device, retry_device])
+        conn._ble_device_callback = cb
+
+        mock_client = _make_ble_client()
+        captured_kwargs: dict = {}
+
+        async def _fake_establish(_cls, ble_device, address, _disconn, **kwargs):
+            captured_kwargs["initial_ble_device"] = ble_device
+            captured_kwargs["address"] = address
+            captured_kwargs["ble_device_callback"] = kwargs.get("ble_device_callback")
+            return mock_client
+
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.connection.establish_connection",
+            side_effect=_fake_establish,
+        ):
+            client = await conn._establish_ble_connection()
+
+        assert client is mock_client
+        assert captured_kwargs["initial_ble_device"] is fresh_device
+        assert conn._ble_device is fresh_device
+
+        # Simulate bleak-retry-connector invoking ble_device_callback on retry
+        refreshed = captured_kwargs["ble_device_callback"]()
+        assert refreshed is retry_device
+        assert conn._ble_device is retry_device
+        assert cb.call_count == 2
+
+    async def test_retains_existing_device_when_callback_returns_none(self) -> None:
+        conn = _make_full_stub()
+        existing = MagicMock(name="existing_device", details={"source": "11:22:33:44:55:66"})
+        conn._ble_device = existing
+        conn._ble_device_callback = MagicMock(return_value=None)
+
+        mock_client = _make_ble_client()
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.connection.establish_connection",
+            new=AsyncMock(return_value=mock_client),
+        ) as est_mock:
+            client = await conn._establish_ble_connection()
+
+        assert client is mock_client
+        assert est_mock.call_args.args[1] is existing
+        assert conn._ble_device is existing
+
+    async def test_uses_existing_device_when_callback_is_none(self) -> None:
+        conn = _make_full_stub()
+        existing = MagicMock(name="existing_device", details={"source": "11:22:33:44:55:66"})
+        conn._ble_device = existing
+        conn._ble_device_callback = None
+
+        mock_client = _make_ble_client()
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.connection.establish_connection",
+            new=AsyncMock(return_value=mock_client),
+        ) as est_mock:
+            client = await conn._establish_ble_connection()
+
+        assert client is mock_client
+        assert est_mock.call_args.args[1] is existing
+        assert est_mock.call_args.kwargs["ble_device_callback"]() is existing
