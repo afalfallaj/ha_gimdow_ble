@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [v4.0.1] - 2026-12-16
+
+### Features
+* feat: auto-lock in unknown state and Bluetooth adapter pinning (#63)
+
 ## [v4.0.0] - 2026-07-25
 
 ## [v3.3.6] - 2026-07-25
