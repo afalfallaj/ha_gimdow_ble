@@ -35,7 +35,10 @@ if TYPE_CHECKING:
     from home_assistant_bluetooth import BluetoothServiceInfoBleak
     from .cloud import HASSGimdowBLEDeviceManager
 from .const import (
+    DEFAULT_ALWAYS_CONSIDER_LOCKED,
     DEFAULT_AUTO_LOCK_DELAY_FALLBACK,
+    DEFAULT_DOOR_OPEN_ACTION,
+    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     DEVICE_DEF_MANUFACTURER,
     DOMAIN,
     SET_DISCONNECTED_DELAY,
@@ -225,6 +228,9 @@ class GimdowBLEData:
     unknown_state_action: str = DEFAULT_UNKNOWN_STATE_ACTION
     transition_timeout: int = 60
     auto_lock_delay_fallback: int = DEFAULT_AUTO_LOCK_DELAY_FALLBACK
+    prevent_redundant_commands: bool = DEFAULT_PREVENT_REDUNDANT_COMMANDS
+    always_consider_locked: bool = DEFAULT_ALWAYS_CONSIDER_LOCKED
+    door_open_action: str = DEFAULT_DOOR_OPEN_ACTION
 
 
 @dataclass

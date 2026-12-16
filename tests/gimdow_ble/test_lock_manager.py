@@ -33,6 +33,12 @@ from custom_components.gimdow_ble.gimdow_ble.lock_manager import (
 from custom_components.gimdow_ble.const import (
     ACTION_SOURCE_AUTO,
     ACTION_SOURCE_HA,
+    DEFAULT_ALWAYS_CONSIDER_LOCKED,
+    DEFAULT_DOOR_OPEN_ACTION,
+    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+    DOOR_OPEN_ACTION_NONE,
+    DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+    DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
     UNKNOWN_STATE_ACTION_CONFIRM_LAST,
     UNKNOWN_STATE_ACTION_DOUBLE_ON_ACTION,
     UNKNOWN_STATE_ACTION_FORCE_LOCK_TWICE,
@@ -52,6 +58,9 @@ def _make_manager(
     is_locked_return: bool | None = None,
     transition_timeout: float = 0,
     has_door_sensor: bool = False,
+    prevent_redundant_commands: bool = DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+    always_consider_locked: bool = DEFAULT_ALWAYS_CONSIDER_LOCKED,
+    door_open_action: str = DEFAULT_DOOR_OPEN_ACTION,
 ) -> tuple[GimdowBLELockManager, MagicMock, MagicMock]:
     """Return (manager, hass_mock, device_mock)."""
     device = MagicMock()
@@ -75,6 +84,9 @@ def _make_manager(
         unlock_value=True,
         get_auto_lock=lambda: virtual_auto_lock,
         has_door_sensor=has_door_sensor,
+        prevent_redundant_commands=prevent_redundant_commands,
+        always_consider_locked=always_consider_locked,
+        door_open_action=door_open_action,
     )
 
     mgr = GimdowBLELockManager(device, hass, config, MagicMock())
@@ -1210,4 +1222,299 @@ class TestLockUnknownState:
         device.send_command_wait_state_echo = AsyncMock(side_effect=_slow_echo)
         await mgr._double_command_to_state(True)
         assert mgr.is_timeout_unknown is True
+
+
+# ---------------------------------------------------------------------------
+# TestRedundantCommandsOption (Option 1)
+# ---------------------------------------------------------------------------
+
+
+class TestRedundantCommandsOption:
+    async def test_default_skips_redundant_lock_and_unlock(self) -> None:
+        mgr_locked, _, dev_locked = _make_manager(is_locked_return=True)
+        await mgr_locked.lock()
+        dev_locked.send_control_datapoint.assert_not_awaited()
+
+        mgr_unlocked, _, dev_unlocked = _make_manager(is_locked_return=False)
+        await mgr_unlocked.unlock()
+        dev_unlocked.send_control_datapoint.assert_not_awaited()
+
+    async def test_redundant_lock_sends_without_transition_timeout_or_attribution(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            transition_timeout=60,
+            prevent_redundant_commands=False,
+        )
+        await mgr.lock()
+        device.send_control_datapoint.assert_awaited_once_with(46, True)
+        assert mgr.is_locking is False
+        assert mgr._transition_timeout_task is None
+        assert mgr.pending_action_source is None
+
+    async def test_redundant_lock_still_defers_when_door_open(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            prevent_redundant_commands=False,
+        )
+        mgr.on_door_changed(True)
+        await mgr.lock()
+        device.send_control_datapoint.assert_not_awaited()
+        assert mgr.pending.reason == LockBlockedReason.DOOR_OPEN_PENDING
+
+    async def test_redundant_unlock_sends_without_transition_timeout_or_attribution(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=False,
+            transition_timeout=60,
+            prevent_redundant_commands=False,
+            virtual_auto_lock=True,
+        )
+        mgr.on_door_changed(False)
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.lock_manager.async_call_later",
+            return_value=MagicMock(),
+        ) as mock_acl:
+            await mgr.unlock()
+        device.send_control_datapoint.assert_awaited_once_with(6, True)
+        assert mgr.is_unlocking is False
+        assert mgr._transition_timeout_task is None
+        assert mgr.pending_action_source is None
+        mock_acl.assert_called_once()
+
+    async def test_internal_auto_lock_and_door_close_still_skip_when_locked(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            prevent_redundant_commands=False,
+        )
+        await mgr._auto_lock_callback(None)
+        device.send_control_datapoint.assert_not_awaited()
+
+        mgr.on_door_changed(True)
+        mgr._pending.set(LockBlockedReason.DOOR_OPEN_PENDING)
+        mgr.on_door_changed(False)
+        await asyncio.sleep(0)
+        assert not mgr.pending.active
+        device.send_control_datapoint.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# TestAlwaysConsiderLockedInteraction (Option 2 + Option 1)
+# ---------------------------------------------------------------------------
+
+
+class TestAlwaysConsiderLockedInteraction:
+    async def test_unlock_bypasses_guard_even_when_prevent_redundant_true(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=False,
+            transition_timeout=60,
+            prevent_redundant_commands=True,
+            always_consider_locked=True,
+        )
+        await mgr.unlock()
+        device.send_control_datapoint.assert_awaited_once_with(6, True)
+        assert mgr.is_unlocking is False
+        assert mgr._transition_timeout_task is None
+        assert mgr.pending_action_source is None
+
+    async def test_lock_still_skips_when_already_locked_and_prevent_true(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            prevent_redundant_commands=True,
+            always_consider_locked=True,
+        )
+        await mgr.lock()
+        device.send_control_datapoint.assert_not_awaited()
+
+    async def test_lock_still_locks_when_raw_unlocked(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=False,
+            prevent_redundant_commands=True,
+            always_consider_locked=True,
+        )
+        await mgr.lock()
+        device.send_control_datapoint.assert_awaited_once_with(46, True)
+        assert mgr.is_locking is True
+
+
+# ---------------------------------------------------------------------------
+# TestDoorOpenAction (Option 3)
+# ---------------------------------------------------------------------------
+
+
+class TestDoorOpenAction:
+    async def test_none_is_noop(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_NONE,
+        )
+        mgr.on_door_changed(False)
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_not_awaited()
+
+    async def test_startup_unknown_door_and_duplicate_open_do_not_trigger(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
+        )
+        # First call sets _door_state_known from False → True (startup / post-setup re-emit)
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_not_awaited()
+
+        # Duplicate True → True does not trigger either
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_not_awaited()
+
+    async def test_immediate_unlocks_when_locked(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
+        )
+        mgr.on_door_changed(False)
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_awaited_once_with(6, True)
+        assert mgr.is_unlocking is True
+
+    async def test_immediate_sends_single_unlock_when_state_unknown(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=None,
+            has_door_sensor=True,
+            unknown_state_action=UNKNOWN_STATE_ACTION_CONFIRM_LAST,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
+        )
+        mgr.on_door_changed(False)
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_awaited_once_with(6, True)
+        device.send_command_wait_state_echo.assert_not_awaited()
+        assert mgr._resolution_task is None
+
+    async def test_immediate_noop_when_unlocked_or_busy(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=False,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
+        )
+        mgr.on_door_changed(False)
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_not_awaited()
+
+        device.get_lock_state.return_value = True
+        mgr.on_door_changed(False)
+        mgr._transition_state = LockTransitionState.LOCKING
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_not_awaited()
+
+    async def test_immediate_handles_ble_error_without_unhandled_task_error(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
+        )
+        device.send_control_datapoint = AsyncMock(side_effect=OSError("BLE down"))
+        mgr.on_door_changed(False)
+        mgr.on_door_changed(True)
+        await asyncio.sleep(0)
+        assert mgr._door_open_unlock_task is None
+
+    async def test_delayed_unlocks_after_delay_for_locked_and_unknown(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+        )
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.lock_manager.DOOR_OPEN_UNLOCK_DELAY_SECONDS",
+            0.02,
+        ):
+            mgr.on_door_changed(False)
+            mgr.on_door_changed(True)
+            device.send_control_datapoint.assert_not_awaited()
+            await asyncio.sleep(0.05)
+        device.send_control_datapoint.assert_awaited_once_with(6, True)
+
+        mgr2, _, dev2 = _make_manager(
+            is_locked_return=None,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+        )
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.lock_manager.DOOR_OPEN_UNLOCK_DELAY_SECONDS",
+            0.02,
+        ):
+            mgr2.on_door_changed(False)
+            mgr2.on_door_changed(True)
+            await asyncio.sleep(0.05)
+        dev2.send_control_datapoint.assert_awaited_once_with(6, True)
+
+    async def test_delayed_cancels_on_door_close_dp47_unlock_and_cleanup(self) -> None:
+        # 1. Door closes before delay expires
+        mgr1, _, dev1 = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+        )
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.lock_manager.DOOR_OPEN_UNLOCK_DELAY_SECONDS",
+            0.05,
+        ):
+            mgr1.on_door_changed(False)
+            mgr1.on_door_changed(True)
+            assert mgr1._door_open_unlock_task is not None
+            mgr1.on_door_changed(False)
+            await asyncio.sleep(0.08)
+        dev1.send_control_datapoint.assert_not_awaited()
+
+        # 2. DP47=unlocked arrives before delay expires
+        mgr2, _, dev2 = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+        )
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.lock_manager.DOOR_OPEN_UNLOCK_DELAY_SECONDS",
+            0.05,
+        ):
+            mgr2.on_door_changed(False)
+            mgr2.on_door_changed(True)
+            assert mgr2._door_open_unlock_task is not None
+            mgr2.on_coordinator_update(False)
+            await asyncio.sleep(0.08)
+        dev2.send_control_datapoint.assert_not_awaited()
+
+        # 3. cleanup() cancels pending task
+        mgr3, _, dev3 = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+        )
+        with patch(
+            "custom_components.gimdow_ble.gimdow_ble.lock_manager.DOOR_OPEN_UNLOCK_DELAY_SECONDS",
+            0.05,
+        ):
+            mgr3.on_door_changed(False)
+            mgr3.on_door_changed(True)
+            assert mgr3._door_open_unlock_task is not None
+            mgr3.cleanup()
+            await asyncio.sleep(0.08)
+        dev3.send_control_datapoint.assert_not_awaited()
 

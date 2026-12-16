@@ -126,6 +126,9 @@ class GimdowBLELock(GimdowBLEEntity, LockEntity):
                 unlock_value=lock_mapping.unlock_value,
                 get_auto_lock=lambda: data.virtual_auto_lock,
                 has_door_sensor=data.has_door_sensor,
+                prevent_redundant_commands=data.prevent_redundant_commands,
+                always_consider_locked=data.always_consider_locked,
+                door_open_action=data.door_open_action,
             ),
             on_state_change=self.async_write_ha_state,
         )
@@ -240,7 +243,7 @@ class GimdowBLELock(GimdowBLEEntity, LockEntity):
             self._lock_manager.arm_auto_lock_if_idle()
         self._was_connected = is_connected
 
-        locked = self.is_locked
+        locked = self._raw_is_locked
         self._lock_manager.on_coordinator_update(locked)
         did_change, changed_by = self._lock_manager.update_attribution(
             locked, self._last_is_locked
@@ -255,10 +258,22 @@ class GimdowBLELock(GimdowBLEEntity, LockEntity):
     # ------------------------------------------------------------------
 
     @property
-    def is_locked(self) -> bool | None:
+    def _raw_is_locked(self) -> bool | None:
+        """Actual hardware lock state (None while TIMEOUT_UNKNOWN or DP47 absent)."""
         if self._lock_manager.is_timeout_unknown:
             return None
         return self._device.get_lock_state(self._mapping.state_dp_id)
+
+    @property
+    def is_locked(self) -> bool | None:
+        raw = self._raw_is_locked
+        if (
+            raw is False
+            and self._data.always_consider_locked
+            and not self._lock_manager.is_door_open
+        ):
+            return True
+        return raw
 
     @property
     def is_locking(self) -> bool:
@@ -276,7 +291,7 @@ class GimdowBLELock(GimdowBLEEntity, LockEntity):
         """
         if self.is_unlocking:
             return False
-        if self.is_locked and self._lock_manager.is_door_open:
+        if self._raw_is_locked and self._lock_manager.is_door_open:
             return True  # A: real hardware jam
         if self._lock_manager.pending.reason == LockBlockedReason.DOOR_OPEN_PENDING:
             return True  # B: software pending
@@ -286,7 +301,7 @@ class GimdowBLELock(GimdowBLEEntity, LockEntity):
     def extra_state_attributes(self) -> dict:
         """Expose lock_blocked_reason for advanced automations."""
         reason = self._lock_manager.pending.reason.value
-        if self.is_locked and self._lock_manager.is_door_open:
+        if self._raw_is_locked and self._lock_manager.is_door_open:
             reason = LockBlockedReason.DOOR_OPEN_LOCKED.value
         return {"lock_blocked_reason": reason}
 

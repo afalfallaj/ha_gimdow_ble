@@ -10,7 +10,14 @@ from custom_components.gimdow_ble import (
     _async_resolve_ble_device,
     async_setup_entry,
 )
-from custom_components.gimdow_ble.const import CONF_ADAPTER
+from custom_components.gimdow_ble.const import (
+    CONF_ADAPTER,
+    CONF_ALWAYS_CONSIDER_LOCKED,
+    CONF_DOOR_OPEN_ACTION,
+    CONF_PREVENT_REDUNDANT_COMMANDS,
+    DOOR_OPEN_ACTION_NONE,
+    DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+)
 from homeassistant.components import bluetooth
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.exceptions import ConfigEntryNotReady
@@ -243,3 +250,53 @@ class TestAsyncSetupEntryAdapterPinning:
 
             # 4. ble_device_callback passed to GimdowBLEDevice resolves pinned adapter
             assert ble_cb() is refreshed_pinned.ble_device
+
+            # 5. Default options populated on runtime_data
+            assert entry.runtime_data.prevent_redundant_commands is True
+            assert entry.runtime_data.always_consider_locked is False
+            assert entry.runtime_data.door_open_action == DOOR_OPEN_ACTION_NONE
+
+    async def test_setup_loads_new_options_from_entry_options(self) -> None:
+        hass = MagicMock()
+        hass.config_entries = MagicMock()
+        hass.config_entries.async_forward_entry_setups = AsyncMock()
+        hass.bus = MagicMock()
+
+        entry = _make_entry()
+        entry.options = {
+            CONF_PREVENT_REDUNDANT_COMMANDS: False,
+            CONF_ALWAYS_CONSIDER_LOCKED: True,
+            CONF_DOOR_OPEN_ACTION: DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+        }
+
+        scanner_dev = _make_scanner_device("11:22:33:44:55:66")
+        mock_device = MagicMock()
+        mock_device.address = "AA:BB:CC:DD:EE:FF"
+        mock_device.initialize = AsyncMock()
+        mock_coordinator = MagicMock()
+        mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+
+        with (
+            patch.object(
+                bluetooth,
+                "async_ble_device_from_address",
+                return_value=scanner_dev.ble_device,
+            ),
+            patch.object(bluetooth, "async_register_callback", return_value=MagicMock()),
+            patch("custom_components.gimdow_ble.HASSGimdowBLEDeviceManager"),
+            patch("custom_components.gimdow_ble.GimdowBLEDevice", return_value=mock_device),
+            patch(
+                "custom_components.gimdow_ble.get_device_product_info",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "custom_components.gimdow_ble.GimdowBLECoordinator",
+                return_value=mock_coordinator,
+            ),
+        ):
+            result = await async_setup_entry(hass, entry)
+
+        assert result is True
+        assert entry.runtime_data.prevent_redundant_commands is False
+        assert entry.runtime_data.always_consider_locked is True
+        assert entry.runtime_data.door_open_action == DOOR_OPEN_ACTION_UNLOCK_DELAYED
