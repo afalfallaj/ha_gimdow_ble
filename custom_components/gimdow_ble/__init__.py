@@ -5,10 +5,15 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from bleak.backends.device import BLEDevice
 from bleak_retry_connector import get_device
 
 from homeassistant.components import bluetooth
-from homeassistant.components.bluetooth.match import ADDRESS, BluetoothCallbackMatcher
+from homeassistant.components.bluetooth.match import (
+    ADDRESS,
+    CONNECTABLE,
+    BluetoothCallbackMatcher,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
@@ -45,11 +50,27 @@ PLATFORMS: list[Platform] = [
 _LOGGER = logging.getLogger(__name__)
 
 
+def _async_resolve_ble_device(
+    hass: HomeAssistant, address: str, adapter: str | None
+) -> BLEDevice | None:
+    """Resolve a connectable BLEDevice, restricted to the configured adapter if set."""
+    addr = address.upper()
+    if adapter:
+        for scanner_dev in bluetooth.async_scanner_devices_by_address(
+            hass, addr, connectable=True
+        ):
+            if scanner_dev.scanner.source == adapter:
+                return scanner_dev.ble_device
+        return None
+    return bluetooth.async_ble_device_from_address(hass, addr, True)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) -> bool:
     """Set up Gimdow BLE from a config entry."""
     address: str = entry.data[CONF_ADDRESS]
-    ble_device = bluetooth.async_ble_device_from_address(hass, address.upper(), True)
-    if not ble_device:
+    adapter: str | None = entry.options.get(CONF_ADAPTER)
+    ble_device = _async_resolve_ble_device(hass, address, adapter)
+    if not ble_device and not adapter:
         try:
             async with asyncio.timeout(10):
                 ble_device = await get_device(address)
@@ -61,11 +82,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
             _LOGGER.debug("Could not discover BLE device %s: %s", address, err)
 
     if not ble_device:
+        if adapter:
+            raise ConfigEntryNotReady(
+                f"Could not find Gimdow BLE device {address} on configured adapter {adapter}"
+            )
         raise ConfigEntryNotReady(
             f"Could not find Gimdow BLE device with address {address}"
         )
     manager = HASSGimdowBLEDeviceManager(hass, entry.data.copy())
-    device = GimdowBLEDevice(manager, ble_device)
+    device = GimdowBLEDevice(
+        manager,
+        ble_device,
+        ble_device_callback=lambda: _async_resolve_ble_device(
+            hass, address, entry.options.get(CONF_ADAPTER)
+        ),
+    )
     await device.initialize()
     product_info = get_device_product_info(device)
 
@@ -77,9 +108,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
         change: bluetooth.BluetoothChange,
     ) -> None:
         """Update from a ble callback."""
-        if (
-            adapter := entry.options.get(CONF_ADAPTER)
-        ) and service_info.source != adapter:
+        if pinned_adapter := entry.options.get(CONF_ADAPTER):
+            if service_info.source == pinned_adapter:
+                device.set_ble_device_and_advertisement_data(
+                    service_info.device, service_info.advertisement
+                )
+                return
+            for scanner_dev in bluetooth.async_scanner_devices_by_address(
+                hass, address.upper(), connectable=True
+            ):
+                if scanner_dev.scanner.source == pinned_adapter:
+                    device.set_ble_device_and_advertisement_data(
+                        scanner_dev.ble_device, scanner_dev.advertisement
+                    )
+                    return
             return
 
         device.set_ble_device_and_advertisement_data(
@@ -90,7 +132,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
         bluetooth.async_register_callback(
             hass,
             _async_update_ble,
-            BluetoothCallbackMatcher({ADDRESS: address.upper()}),
+            BluetoothCallbackMatcher({ADDRESS: address.upper(), CONNECTABLE: True}),
             bluetooth.BluetoothScanningMode.ACTIVE,
         )
     )

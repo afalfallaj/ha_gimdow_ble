@@ -136,7 +136,8 @@ class _LockEntity(_Entity):
 
 _ha_bluetooth_match = MagicMock()
 _ha_bluetooth_match.ADDRESS = "address"
-_ha_bluetooth_match.BluetoothCallbackMatcher = MagicMock()
+_ha_bluetooth_match.CONNECTABLE = "connectable"
+_ha_bluetooth_match.BluetoothCallbackMatcher = MagicMock(side_effect=lambda d: d)
 
 # ---------------------------------------------------------------------------
 # homeassistant stub tree
@@ -228,6 +229,7 @@ sys.modules.update(
         "homeassistant.helpers.entity": MagicMock(),
         "homeassistant.helpers.entity_platform": MagicMock(),
         "homeassistant.helpers.restore_state": _ha_restore_state,
+        "homeassistant.helpers.aiohttp_client": MagicMock(),
         "homeassistant.helpers.dispatcher": MagicMock(),
         "homeassistant.helpers.device_registry": MagicMock(),
         # components — top-level and deep submodules
