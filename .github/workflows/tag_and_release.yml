@@ -72,7 +72,7 @@ jobs:
           WITH_V: true
           DRY_RUN: true
 
-      # Step 2: Auto-detect and update manifest.json and __init__.py version
+      # Step 2: Auto-detect and update manifest.json version
       - name: Update versions
         run: |
           RAW_TAG="${{ steps.calc_tag.outputs.new_tag }}"
@@ -82,13 +82,6 @@ jobs:
           MANIFEST_PATH=$(find custom_components -name "manifest.json" | head -n 1)
           echo "Updating $MANIFEST_PATH to version $CLEAN_VERSION"
           jq --arg ver "$CLEAN_VERSION" '.version = $ver' "$MANIFEST_PATH" > temp.json && mv temp.json "$MANIFEST_PATH"
-
-          # Update __init__.py
-          INIT_PATH=$(find custom_components -name "__init__.py" | head -n 1)
-          if [ -n "$INIT_PATH" ]; then
-            echo "Updating $INIT_PATH to version $CLEAN_VERSION"
-            sed -i "s/^__version__ = .*/__version__ = \"$CLEAN_VERSION\"/" "$INIT_PATH"
-          fi
 
       # Step 3: Generate CHANGELOG.md entry from PRs/Commits
       - name: Update CHANGELOG.md
@@ -144,7 +137,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add custom_components/*/manifest.json
-          git add custom_components/*/*/__init__.py
           git add CHANGELOG.md
           
           if ! git diff --cached --quiet; then

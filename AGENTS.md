@@ -18,8 +18,8 @@ Home Assistant custom integration for the **Gimdow A1 Pro Max BLE** smart lock.
 ### Version Automation
 Versioning is powered by `.github/workflows/tag_and_release.yml` using `anothrNick/github-tag-action`.
 When a push occurs:
-- `dev` branch: The action bumps the patch version with a `-dev` suffix (e.g., `v1.0.1-dev.0`), updates `manifest.json` and `__init__.py`, and publishes a GitHub Pre-Release.
-- `main` branch: The action creates a stable tag (e.g., `v1.0.1`), updates `manifest.json` and `__init__.py`, and publishes an Official GitHub Release.
+- `dev` branch: The action bumps the patch version with a `-dev` suffix (e.g., `v1.0.1-dev.0`), updates `manifest.json`, and publishes a GitHub Pre-Release.
+- `main` branch: The action creates a stable tag (e.g., `v1.0.1`), updates `manifest.json`, and publishes an Official GitHub Release.
 
 ### Commit Message Format — Required
 All commits **must** use [Conventional Commits](https://www.conventionalcommits.org/). The action reads these to determine the next version bump.
