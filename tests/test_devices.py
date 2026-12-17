@@ -263,3 +263,28 @@ class TestReconnectSchedulesDeviceUpdate:
         coord._async_handle_connect()
         await asyncio.sleep(0)
         fake_unsub.assert_called_once()
+
+    def test_last_updated_dp_ids_tracks_pushes_and_resets_on_disconnect_reconnect(
+        self, hass
+    ) -> None:
+        dev = _make_device()
+        coord = GimdowBLECoordinator(hass, dev)
+        assert coord.last_updated_dp_ids == frozenset()
+
+        dp9 = MagicMock(id=9)
+        dp47 = MagicMock(id=47)
+        coord._async_handle_update([dp9])
+        assert coord.last_updated_dp_ids == frozenset({9})
+
+        coord._async_handle_update([dp47])
+        assert coord.last_updated_dp_ids == frozenset({47})
+
+        coord._set_disconnected(None)
+        assert coord.last_updated_dp_ids == frozenset()
+
+        coord._async_handle_update([dp9])
+        assert coord.last_updated_dp_ids == frozenset({9})
+
+        coord._disconnected = True
+        coord._async_handle_connect()
+        assert coord.last_updated_dp_ids == frozenset()

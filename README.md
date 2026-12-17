@@ -14,13 +14,13 @@ Designed from the ground up for stability and speed, this custom component uses 
 ## Contents
 
 - [Features](#features)
+- [Screenshots](#screenshots)
 - [Why choose this over generic Tuya integrations?](#why-choose-this-over-generic-tuya-integrations)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Setup](#setup)
 - [Configuration](#configuration)
 - [Entities](#entities)
-- [Troubleshooting](#troubleshooting)
 - [Gimdow A1 Known Limitations](#gimdow-a1-known-limitations)
 - [Contributing](#contributing)
 - [Disclaimer](#disclaimer)
@@ -39,8 +39,17 @@ Designed from the ground up for stability and speed, this custom component uses 
   - **Auto-lock on close**: if a lock command was blocked by an open door, the lock engages the moment the door shuts.
 - **Virtual auto-lock** — configurable countdown timer that re-locks after unlock, with door-sensor awareness.
 - **Unknown-state recovery** — three selectable strategies for recovering lock position after a BLE reconnect.
+- **Bluetooth adapter pinning** — optionally pin connections, discovery callbacks, and reconnects to a specific adapter or ESPHome proxy.
+- **Self-latching door & door-open unlock** — optional closed-door lock state mode for doors without exterior handles, plus automatic unlock when a door opens while locked or unknown.
+- **Redundant command control** — prevents unnecessary duplicate motor commands by default, or allows repeat commands when lock state is out of sync.
 - **Calibration buttons** — Sync Clock, Recalibrate, Unlock More, Keep Retracted, Add Force.
 - **ESPHome Bluetooth proxy** compatible.
+
+## Screenshots
+
+| Device Overview | Configuration Options |
+| :---: | :---: |
+| ![Gimdow Lock Device Overview](docs/screenshots/device_overview.png) | ![Gimdow Lock Configuration Options](docs/screenshots/configuration_options.png) |
 
 ## Why choose this over generic Tuya integrations?
 
@@ -134,6 +143,19 @@ Use this if you already have your UUID, local key, and device ID.
 
 After setup, go to **Settings → Devices & Services → Gimdow A1 Pro Max BLE → Configure** to adjust the following options.
 
+### Configuration Summary
+
+| Option | Default | Requires Door Sensor | Summary |
+|--------|---------|----------------------|---------|
+| **Bluetooth Adapter** | Unset (auto) | No | Pin setup, BLE callbacks, and reconnects to a specific adapter or ESPHome Bluetooth proxy. |
+| **Door Sensor** | Unset | — | `binary_sensor` contact entity used for jam protection, virtual auto-lock, self-latching display, and door-open actions. |
+| **Action when Lock State is Unknown** | Keep unknown (`double_on_action`) | No | How lock state is resolved after a BLE reconnect or restart. |
+| **State Transition Timeout** | `60` s (`0–300` s) | No | Maximum wait for lock/unlock DP47 echo before marking state `Unknown` (`0` disables; unknown-state strategies still enforce a `60` s minimum echo timeout). |
+| **Auto-lock Fallback Delay** | `30` s (`5–300` s) | No | Delay used by virtual auto-lock until the **Auto lock time** entity value has been loaded from device/restore state. |
+| **Prevent redundant lock/unlock commands** | Enabled | No | Skips dispatching lock/unlock when already in the target state; disable to allow repeat commands safely. |
+| **Self-latching door (always consider locked when closed)** | Disabled | No *(recommended)* | Displays `Locked` whenever closed (or no door sensor is configured), `Unlocked` when open, keeps `Unknown` unchanged, and always lets Unlock pull the latch. |
+| **Action when Door Opens** | Do nothing (`none`) | **Yes** | Sends a BLE unlock immediately or after a `10` s delay when the door opens while the lock reports `Locked` or `Unknown`. |
+
 ### Door Sensor
 
 Attach or change the optional `binary_sensor` that represents the door contact. When set:
@@ -143,7 +165,7 @@ Attach or change the optional `binary_sensor` that represents the door contact. 
 
 ### Bluetooth Adapter
 
-Select a specific Bluetooth adapter or proxy to use for this device. Useful when multiple adapters are present.
+Select a specific Bluetooth adapter or ESPHome Bluetooth proxy to pin to this device. When configured, initial setup, live advertisement callbacks, and `bleak-retry-connector` reconnects stay restricted to the chosen scanner even if another adapter sees a stronger signal.
 
 ### Virtual Auto-Lock
 
@@ -157,7 +179,7 @@ Automatically re-locks the door after a configurable delay following an unlock. 
 | Enabled | Manually locked while open | Lock enters **Jammed** state. Re-locks instantly when the door closes. |
 | Enabled | Lock state Unknown | Countdown still runs (Unknown is never a reason to skip it). When it expires, the lock acts per the [Unknown State Strategy](#unknown-state-strategy). |
 
-The auto-lock delay is set via the **Auto-Lock Delay** number entity (in seconds).
+The auto-lock delay is set via the **Auto lock time** number entity (`1–1800` s). If that value is not yet available at startup, **Auto-lock Fallback Delay** (`5–300` s, default `30` s) is used.
 
 ### Unknown State Strategy
 
@@ -182,7 +204,30 @@ Determines how the integration recovers lock position after a BLE reconnect or r
 
 ### State Transition Timeout
 
-Maximum time (seconds) the integration waits for a lock or unlock transition to be confirmed by the device before falling back to an Unknown state. Default: **60 s**. Set to **0** to disable.
+Maximum time (seconds) the integration waits for a lock or unlock transition to be confirmed by the device before falling back to an Unknown state. Range: **0–300 s** (default: **60 s**). Set to **0** to disable normal transition timeouts (unknown-state recovery strategies still enforce a 60-second minimum echo timeout).
+
+### Prevent Redundant Lock/Unlock Commands
+
+Enabled by default. Skips sending a lock or unlock command when Home Assistant already believes the lock is in the requested state.
+
+Disable this option if the lock position occasionally goes out of sync and you want repeat **Lock** / **Unlock** button presses to dispatch to the motor anyway. Repeat commands display `Locking` / `Unlocking` feedback while awaiting a fresh DP47 echo and use a soft timeout that returns cleanly without forcing `Unknown` or leaking attribution.
+
+### Self-Latching Door (Always Consider Locked When Closed)
+
+Disabled by default. Designed for doors with a self-latching lock and no exterior handle:
+
+- Reports **Locked** whenever the door is closed (or when no Door Sensor is configured).
+- Reports **Unlocked** while the door is open.
+- Leaves **Unknown** unchanged until a live state is known.
+- Ensures pressing **Unlock** always pulls the latch even when **Prevent redundant lock/unlock commands** is enabled, and clears the `Unlocking` transition immediately if the door opens.
+
+### Action When Door Opens
+
+Default: **Do nothing** (requires a **Door Sensor**). Automatically sends a BLE unlock command when the door opens while the lock reports **Locked** or **Unknown** — useful as a workaround for calibration edge cases or unknown state after reconnect:
+
+- **Do nothing (default)**: No automatic unlock on door open.
+- **Unlock after 10 s delay**: Waits `10` seconds after the door opens while `Locked` or `Unknown` before sending unlock, automatically cancelling if the door closes or a manual-exit DP47 echo arrives first.
+- **Unlock immediately**: Sends the BLE unlock command as soon as the door opens while `Locked` or `Unknown`.
 
 ---
 
@@ -191,16 +236,18 @@ Maximum time (seconds) the integration waits for a lock or unlock transition to 
 | Entity | Type | Description |
 |--------|------|-------------|
 | Lock | `lock` | Main lock control and state. |
-| Battery State | `sensor` | Battery state: `high`, `normal`, `low`, `poweroff`. |
-| Signal Strength | `sensor` | BLE RSSI in dBm. |
-| Auto-Lock Delay | `number` | Countdown timer for virtual auto-lock (seconds). |
-| Lock Volume | `select` | Motor sound level. |
-| Motor Direction | `switch` | Clockwise / counter-clockwise bolt direction. |
-| Sync Clock | `button` | Synchronise the lock's internal clock with HA. |
-| Recalibrate | `button` | Run mechanical calibration. |
-| Unlock More | `button` | Extend the unlock travel for better clearance. |
-| Keep Retracted | `button` | Hold the bolt fully retracted. |
-| Add Force | `button` | Increase motor torque for stiff installations. |
+| Battery State | `sensor` | Battery state: `high`, `medium`, `normal`, `low`, or `poweroff`. |
+| Signal strength | `sensor` | BLE RSSI in dBm. |
+| Door Sensor | `binary_sensor` | Mirrored state of the configured door contact sensor *(only created when Door Sensor is set)*. |
+| Auto lock | `switch` | Enable or disable virtual auto-lock. |
+| Auto lock time | `number` | Countdown delay for virtual auto-lock (`1–1800` s). |
+| Lock Volume | `select` | Motor beep volume (`Mute`, `Normal`). |
+| Door Handle Position | `select` | Bolt/handle orientation (`Right hand`, `Left hand`). |
+| Sync clock | `button` | Synchronise the lock's internal clock with HA *(disabled by default)*. |
+| Calibration: Recalibrate | `button` | Run mechanical calibration. |
+| Calibration: Unlock more | `button` | Extend unlock travel for better clearance. |
+| Calibration: Keep retracted | `button` | Hold the bolt fully retracted *(disabled by default)*. |
+| Calibration: Add force | `button` | Increase motor torque for stiff installations. |
 
 ---
 

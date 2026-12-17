@@ -12,8 +12,6 @@ from .manager import AbstractGimdowBLEDeviceManager, GimdowBLEDeviceCredentials
 from .lock_manager import GimdowBLELockManager, LockBlockedReason, PendingLockIntent
 from .exceptions import GimdowBLEError
 
-__version__ = "3.3.6"
-
 __all__ = [
     "AbstractGimdowBLEDeviceManager",
     "GimdowBLEDataPoint",

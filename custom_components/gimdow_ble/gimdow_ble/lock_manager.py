@@ -28,6 +28,12 @@ from homeassistant.helpers.event import async_call_later
 from ..const import (
     ACTION_SOURCE_AUTO,
     ACTION_SOURCE_HA,
+    DEFAULT_ALWAYS_CONSIDER_LOCKED,
+    DEFAULT_DOOR_OPEN_ACTION,
+    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+    DOOR_OPEN_ACTION_NONE,
+    DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+    DOOR_OPEN_UNLOCK_DELAY_SECONDS,
     UNKNOWN_STATE_ACTION_CONFIRM_LAST,
     UNKNOWN_STATE_ACTION_DOUBLE_ON_ACTION,
     UNKNOWN_STATE_ACTION_FORCE_LOCK_TWICE,
@@ -89,6 +95,9 @@ class LockManagerConfig:
     unlock_value: bool
     get_auto_lock: Callable[[], bool]
     has_door_sensor: bool = False
+    prevent_redundant_commands: bool = DEFAULT_PREVENT_REDUNDANT_COMMANDS
+    always_consider_locked: bool = DEFAULT_ALWAYS_CONSIDER_LOCKED
+    door_open_action: str = DEFAULT_DOOR_OPEN_ACTION
 
 
 class PendingLockIntent:
@@ -168,6 +177,7 @@ class GimdowBLELockManager:
         self._on_state_change = on_state_change
 
         self._transition_state: LockTransitionState = LockTransitionState.IDLE
+        self._awaiting_fresh_state_echo: bool = False
 
         # Deferred lock intent
         self._pending = PendingLockIntent(on_state_change)
@@ -190,6 +200,9 @@ class GimdowBLELockManager:
 
         # Task created when door closes with a pending lock intent
         self._door_close_lock_task: asyncio.Task | None = None
+
+        # Task created when door opens while locked/unknown (Option 3)
+        self._door_open_unlock_task: asyncio.Task | None = None
 
         # Last state HA had for this lock (updated on every coordinator update)
         self._last_known_state: bool | None = None
@@ -246,6 +259,7 @@ class GimdowBLELockManager:
 
     def on_door_changed(self, is_open: bool) -> None:
         """Door sensor state changed."""
+        was_known = self._door_state_known
         prev = self._is_door_open
         self._is_door_open = is_open
         self._door_state_known = True
@@ -263,6 +277,7 @@ class GimdowBLELockManager:
         )
 
         if not is_open:
+            self._cancel_door_open_unlock()
             if self._pending.active:
                 _LOGGER.debug(
                     "[%s] Door closed — pending lock intent active; issuing lock command.",
@@ -283,6 +298,17 @@ class GimdowBLELockManager:
                 )
                 # Skip auto-lock timer — the lock task above is already in flight.
                 return
+        elif was_known and not prev:
+            if (
+                self._awaiting_fresh_state_echo
+                and self._transition_state == LockTransitionState.UNLOCKING
+            ):
+                # Redundant unlock (e.g. pulling a self-latching door) where
+                # opening the door confirms the unlatch immediately.
+                self._transition_state = LockTransitionState.IDLE
+                self._awaiting_fresh_state_echo = False
+                self._cancel_transition_timeout()
+            self._maybe_schedule_door_open_unlock()
 
         # When the door opens, start_auto_lock_timer() is called so that if the timer
         # fires while the door is still open, lock() sets DOOR_OPEN_PENDING and the
@@ -314,6 +340,7 @@ class GimdowBLELockManager:
         # both the BLE callback and the coordinator grace-expiry path call on_connected).
         if not self._resolution_active:
             self._transition_state = LockTransitionState.IDLE
+            self._awaiting_fresh_state_echo = False
             self._cancel_transition_timeout()
 
         action = self._config.unknown_state_action
@@ -353,7 +380,9 @@ class GimdowBLELockManager:
                     name="gimdow_force_lock_twice_resolution",
                 )
 
-    def on_coordinator_update(self, is_locked: bool | None) -> None:
+    def on_coordinator_update(
+        self, is_locked: bool | None, *, state_dp_updated: bool = True
+    ) -> None:
         """Called by the HA entity after every coordinator update.
 
         Only clear the transition flag whose *target* state has been reached:
@@ -364,21 +393,31 @@ class GimdowBLELockManager:
         alone so the UI keeps showing "locking" until the device confirms
         or the transition timeout fires.
         """
+        if is_locked is False:
+            self._cancel_door_open_unlock()
+
         if is_locked is not None:
             self._last_known_state = is_locked
+            can_clear_transition = (
+                not self._awaiting_fresh_state_echo or state_dp_updated
+            )
             target_reached = (
-                (
-                    is_locked is False
-                    and self._transition_state == LockTransitionState.UNLOCKING
-                )
-                or (
-                    is_locked is True
-                    and self._transition_state == LockTransitionState.LOCKING
+                can_clear_transition
+                and (
+                    (
+                        is_locked is False
+                        and self._transition_state == LockTransitionState.UNLOCKING
+                    )
+                    or (
+                        is_locked is True
+                        and self._transition_state == LockTransitionState.LOCKING
+                    )
                 )
                 or self._transition_state == LockTransitionState.TIMEOUT_UNKNOWN
             )
             if target_reached:
                 self._transition_state = LockTransitionState.IDLE
+                self._awaiting_fresh_state_echo = False
                 self._cancel_transition_timeout()
 
         # Safety net: if unlocked with no timer and auto-lock is on, restart timer
@@ -446,7 +485,8 @@ class GimdowBLELockManager:
         )
 
         # --- Already locked ---
-        if is_locked is True:
+        already_locked = is_locked is True
+        if already_locked and self._config.prevent_redundant_commands:
             _LOGGER.debug(
                 "[%s] Already locked — no command sent.", self._device.address
             )
@@ -475,8 +515,33 @@ class GimdowBLELockManager:
         # Cancelling before the door-open check would lose the timer on blocked calls.
         self.stop_auto_lock_timer()
 
-        # --- Normal lock ---
+        # --- Redundant lock (prevent_redundant_commands=False) ---
         self._pending.clear()
+        if already_locked:
+            _LOGGER.debug(
+                "[%s] Already locked — sending redundant lock command.",
+                self._device.address,
+            )
+            if self._transition_state != LockTransitionState.TIMEOUT_UNKNOWN:
+                self._transition_state = LockTransitionState.LOCKING
+                self._awaiting_fresh_state_echo = True
+                self._start_transition_timeout(mark_unknown_on_timeout=False)
+                self._on_state_change()
+            try:
+                await self._device.send_control_datapoint(
+                    self._config.lock_dp_id, self._config.lock_value
+                )
+            except Exception as e:
+                _LOGGER.error("[%s] redundant lock() failed: %s", self._device.address, e)
+                if self._awaiting_fresh_state_echo:
+                    self._transition_state = LockTransitionState.IDLE
+                    self._awaiting_fresh_state_echo = False
+                    self._cancel_transition_timeout()
+                    self._on_state_change()
+                raise
+            return
+
+        # --- Normal lock ---
         if self._transition_state != LockTransitionState.LOCKING:
             self._transition_state = LockTransitionState.LOCKING
             self._start_transition_timeout()
@@ -524,10 +589,43 @@ class GimdowBLELockManager:
             return
 
         # --- Already unlocked ---
-        if is_locked is False:
+        already_unlocked = is_locked is False
+        allow_redundant_unlock = (
+            not self._config.prevent_redundant_commands
+            or self._config.always_consider_locked
+        )
+        if already_unlocked and not allow_redundant_unlock:
             _LOGGER.debug(
                 "[%s] Already unlocked — no command sent.", self._device.address
             )
+            return
+
+        if already_unlocked:
+            _LOGGER.debug(
+                "[%s] Already unlocked — sending redundant unlock command.",
+                self._device.address,
+            )
+            if self._transition_state != LockTransitionState.TIMEOUT_UNKNOWN:
+                self._transition_state = LockTransitionState.UNLOCKING
+                self._awaiting_fresh_state_echo = True
+                self._start_transition_timeout(mark_unknown_on_timeout=False)
+                self._on_state_change()
+            try:
+                dp = await self._device.send_control_datapoint(
+                    self._config.unlock_dp_id, self._config.unlock_value
+                )
+                if dp:
+                    self.start_auto_lock_timer()
+            except Exception as e:
+                _LOGGER.error(
+                    "[%s] redundant unlock() failed: %s", self._device.address, e
+                )
+                if self._awaiting_fresh_state_echo:
+                    self._transition_state = LockTransitionState.IDLE
+                    self._awaiting_fresh_state_echo = False
+                    self._cancel_transition_timeout()
+                    self._on_state_change()
+                raise
             return
 
         # --- Normal unlock ---
@@ -844,21 +942,34 @@ class GimdowBLELockManager:
     # Transition Timeout Timer
     # ------------------------------------------------------------------
 
-    def _start_transition_timeout(self) -> None:
+    def _start_transition_timeout(
+        self, *, mark_unknown_on_timeout: bool = True
+    ) -> None:
         self._cancel_transition_timeout()
         timeout = self._config.transition_timeout
-        if timeout <= 0:
+        if not mark_unknown_on_timeout:
+            timeout = timeout if timeout > 0 else 20
+        elif timeout <= 0:
             return
 
         async def _timeout_task():
             await asyncio.sleep(timeout)
-            _LOGGER.warning(
-                "[%s] Transition timeout reached. Marking state as Unknown.",
-                self._device.address,
-            )
-            self._transition_state = LockTransitionState.TIMEOUT_UNKNOWN
-            self._on_state_change()
-            self._attempt_timeout_recovery()
+            if mark_unknown_on_timeout:
+                _LOGGER.warning(
+                    "[%s] Transition timeout reached. Marking state as Unknown.",
+                    self._device.address,
+                )
+                self._transition_state = LockTransitionState.TIMEOUT_UNKNOWN
+                self._on_state_change()
+                self._attempt_timeout_recovery()
+            else:
+                _LOGGER.debug(
+                    "[%s] Redundant transition timeout reached; returning to idle.",
+                    self._device.address,
+                )
+                self._transition_state = LockTransitionState.IDLE
+                self._awaiting_fresh_state_echo = False
+                self._on_state_change()
 
         self._transition_timeout_task = self._hass.async_create_task(
             _timeout_task(), name="gimdow_transition_timeout"
@@ -900,6 +1011,80 @@ class GimdowBLELockManager:
             self._transition_timeout_task.cancel()
             self._transition_timeout_task = None
 
+    def _maybe_schedule_door_open_unlock(self) -> None:
+        """Schedule an unlock when the door opens while locked or unknown."""
+        if (
+            not self._config.has_door_sensor
+            or self._config.door_open_action == DOOR_OPEN_ACTION_NONE
+        ):
+            return
+        if (
+            self._transition_state != LockTransitionState.IDLE
+            or self._resolution_active
+        ):
+            return
+        if self._lock_state() is False:
+            return
+
+        self._cancel_door_open_unlock()
+        delay = (
+            DOOR_OPEN_UNLOCK_DELAY_SECONDS
+            if self._config.door_open_action == DOOR_OPEN_ACTION_UNLOCK_DELAYED
+            else 0
+        )
+        self._door_open_unlock_task = self._hass.async_create_task(
+            self._run_door_open_unlock(delay),
+            name="gimdow_door_open_unlock",
+        )
+
+    async def _run_door_open_unlock(self, delay: float) -> None:
+        """Execute door-open unlock after optional delay if conditions still hold."""
+        current_task = asyncio.current_task()
+        try:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            if (
+                not self._is_door_open
+                or self._transition_state != LockTransitionState.IDLE
+                or self._resolution_active
+            ):
+                return
+            raw_locked = self._lock_state()
+            if raw_locked is False:
+                return
+            if raw_locked is True:
+                _LOGGER.debug(
+                    "[%s] Door open while locked → issuing unlock.",
+                    self._device.address,
+                )
+                await self.unlock()
+            else:
+                _LOGGER.debug(
+                    "[%s] Door open while state unknown → sending single unlock command.",
+                    self._device.address,
+                )
+                await self._device.send_control_datapoint(
+                    self._config.unlock_dp_id, self._config.unlock_value
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            _LOGGER.warning(
+                "[%s] Door-open unlock failed: %s", self._device.address, e
+            )
+        finally:
+            if self._door_open_unlock_task is current_task:
+                self._door_open_unlock_task = None
+
+    def _cancel_door_open_unlock(self) -> None:
+        """Cancel any pending door-open unlock task."""
+        if (
+            self._door_open_unlock_task
+            and not self._door_open_unlock_task.done()
+        ):
+            self._door_open_unlock_task.cancel()
+        self._door_open_unlock_task = None
+
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
@@ -908,6 +1093,7 @@ class GimdowBLELockManager:
         """Cancel all background tasks. Call from async_will_remove_from_hass."""
         self.stop_auto_lock_timer()
         self._cancel_transition_timeout()
+        self._cancel_door_open_unlock()
         if self._resolution_active:
             self._resolution_task.cancel()
             self._resolution_task = None

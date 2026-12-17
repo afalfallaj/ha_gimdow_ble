@@ -35,7 +35,10 @@ if TYPE_CHECKING:
     from home_assistant_bluetooth import BluetoothServiceInfoBleak
     from .cloud import HASSGimdowBLEDeviceManager
 from .const import (
+    DEFAULT_ALWAYS_CONSIDER_LOCKED,
     DEFAULT_AUTO_LOCK_DELAY_FALLBACK,
+    DEFAULT_DOOR_OPEN_ACTION,
+    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     DEVICE_DEF_MANUFACTURER,
     DOMAIN,
     SET_DISCONNECTED_DELAY,
@@ -114,6 +117,7 @@ class GimdowBLECoordinator(DataUpdateCoordinator[GimdowBLEDevice]):
         )
         self._device = device
         self._disconnected: bool = False
+        self.last_updated_dp_ids: frozenset[int] = frozenset()
         self._unsub_disconnect: CALLBACK_TYPE | None = None
         self._unregister_callbacks: list[Callable[[], None]] = [
             device.register_connected_callback(self._async_handle_connect),
@@ -147,6 +151,7 @@ class GimdowBLECoordinator(DataUpdateCoordinator[GimdowBLEDevice]):
             # until the device pushes DP47 again (command echo or manual operation).
             self._device.datapoints.clear(DP_LOCK_MOTOR_STATE)
             self._disconnected = False
+            self.last_updated_dp_ids = frozenset()
             self.async_update_listeners()
             # Refresh diagnostics (DP9 battery etc.) after reconnect. DP47 won't
             # be returned by the device, but other DPs will be updated.
@@ -178,6 +183,7 @@ class GimdowBLECoordinator(DataUpdateCoordinator[GimdowBLEDevice]):
         if self._unsub_disconnect is not None:
             self._unsub_disconnect()
             self._unsub_disconnect = None
+        self.last_updated_dp_ids = frozenset(dp.id for dp in updates)
         self.async_set_updated_data(self._device)
 
     @callback
@@ -185,6 +191,7 @@ class GimdowBLECoordinator(DataUpdateCoordinator[GimdowBLEDevice]):
         """Invoke the idle timeout callback, called when the alarm fires."""
         self._disconnected = True
         self._unsub_disconnect = None
+        self.last_updated_dp_ids = frozenset()
         pn_async_create(
             self.hass,
             message=(
@@ -225,6 +232,9 @@ class GimdowBLEData:
     unknown_state_action: str = DEFAULT_UNKNOWN_STATE_ACTION
     transition_timeout: int = 60
     auto_lock_delay_fallback: int = DEFAULT_AUTO_LOCK_DELAY_FALLBACK
+    prevent_redundant_commands: bool = DEFAULT_PREVENT_REDUNDANT_COMMANDS
+    always_consider_locked: bool = DEFAULT_ALWAYS_CONSIDER_LOCKED
+    door_open_action: str = DEFAULT_DOOR_OPEN_ACTION
 
 
 @dataclass

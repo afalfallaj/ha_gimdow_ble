@@ -25,9 +25,15 @@ from .gimdow_ble import GimdowBLEDevice
 from .cloud import HASSGimdowBLEDeviceManager
 from .const import (
     CONF_ADAPTER,
+    CONF_ALWAYS_CONSIDER_LOCKED,
     CONF_AUTO_LOCK_DELAY_FALLBACK,
+    CONF_DOOR_OPEN_ACTION,
     CONF_DOOR_SENSOR,
+    CONF_PREVENT_REDUNDANT_COMMANDS,
+    DEFAULT_ALWAYS_CONSIDER_LOCKED,
     DEFAULT_AUTO_LOCK_DELAY_FALLBACK,
+    DEFAULT_DOOR_OPEN_ACTION,
+    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     CONF_UNKNOWN_STATE_ACTION,
     CONF_TRANSITION_TIMEOUT,
     OPTIONS_ONLY_KEYS,
@@ -157,6 +163,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
             entry.options.get(
                 CONF_AUTO_LOCK_DELAY_FALLBACK, DEFAULT_AUTO_LOCK_DELAY_FALLBACK
             )
+        ),
+        prevent_redundant_commands=bool(
+            entry.options.get(
+                CONF_PREVENT_REDUNDANT_COMMANDS, DEFAULT_PREVENT_REDUNDANT_COMMANDS
+            )
+        ),
+        always_consider_locked=bool(
+            entry.options.get(
+                CONF_ALWAYS_CONSIDER_LOCKED, DEFAULT_ALWAYS_CONSIDER_LOCKED
+            )
+        ),
+        door_open_action=entry.options.get(
+            CONF_DOOR_OPEN_ACTION, DEFAULT_DOOR_OPEN_ACTION
         ),
     )
     entry.runtime_data = data

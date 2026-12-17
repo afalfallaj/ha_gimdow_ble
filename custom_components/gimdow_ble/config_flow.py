@@ -25,6 +25,7 @@ from homeassistant.const import (
     CONF_USERNAME,
 )
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     EntitySelector,
     EntitySelectorConfig,
     SelectSelector,
@@ -59,8 +60,17 @@ from .const import (
     CONF_ADAPTER,
     CONF_UNKNOWN_STATE_ACTION,
     CONF_TRANSITION_TIMEOUT,
+    CONF_PREVENT_REDUNDANT_COMMANDS,
+    CONF_ALWAYS_CONSIDER_LOCKED,
+    CONF_DOOR_OPEN_ACTION,
     DEFAULT_AUTO_LOCK_DELAY_FALLBACK,
     DEFAULT_UNKNOWN_STATE_ACTION,
+    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+    DEFAULT_ALWAYS_CONSIDER_LOCKED,
+    DEFAULT_DOOR_OPEN_ACTION,
+    DOOR_OPEN_ACTION_NONE,
+    DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+    DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
     UNKNOWN_STATE_ACTION_CONFIRM_LAST,
     UNKNOWN_STATE_ACTION_DOUBLE_ON_ACTION,
     UNKNOWN_STATE_ACTION_FORCE_LOCK_TWICE,
@@ -243,6 +253,48 @@ def _get_options_schema(hass, defaults: dict | None = None) -> vol.Schema:
         NumberSelectorConfig(min=5, max=300, step=1, mode=NumberSelectorMode.BOX)
     )
 
+    schema[
+        vol.Optional(
+            CONF_PREVENT_REDUNDANT_COMMANDS,
+            default=defaults.get(
+                CONF_PREVENT_REDUNDANT_COMMANDS,
+                DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+            ),
+        )
+    ] = BooleanSelector()
+
+    schema[
+        vol.Optional(
+            CONF_ALWAYS_CONSIDER_LOCKED,
+            default=defaults.get(
+                CONF_ALWAYS_CONSIDER_LOCKED,
+                DEFAULT_ALWAYS_CONSIDER_LOCKED,
+            ),
+        )
+    ] = BooleanSelector()
+
+    schema[
+        vol.Optional(
+            CONF_DOOR_OPEN_ACTION,
+            description={
+                "suggested_value": defaults.get(
+                    CONF_DOOR_OPEN_ACTION, DEFAULT_DOOR_OPEN_ACTION
+                )
+            },
+        )
+    ] = SelectSelector(
+        SelectSelectorConfig(
+            options=[
+                DOOR_OPEN_ACTION_NONE,
+                DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+                DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
+            ],
+            mode=SelectSelectorMode.DROPDOWN,
+            custom_value=False,
+            translation_key=CONF_DOOR_OPEN_ACTION,
+        )
+    )
+
     return vol.Schema(schema)
 
 
@@ -253,6 +305,7 @@ class GimdowBLEOptionsFlow(OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Manage the options."""
+        errors: dict[str, str] = {}
         if user_input is not None:
             if CONF_DOOR_SENSOR not in user_input:
                 user_input[CONF_DOOR_SENSOR] = None
@@ -266,6 +319,26 @@ class GimdowBLEOptionsFlow(OptionsFlowWithReload):
                 user_input[CONF_AUTO_LOCK_DELAY_FALLBACK] = (
                     DEFAULT_AUTO_LOCK_DELAY_FALLBACK
                 )
+            if CONF_PREVENT_REDUNDANT_COMMANDS not in user_input:
+                user_input[CONF_PREVENT_REDUNDANT_COMMANDS] = (
+                    DEFAULT_PREVENT_REDUNDANT_COMMANDS
+                )
+            if CONF_ALWAYS_CONSIDER_LOCKED not in user_input:
+                user_input[CONF_ALWAYS_CONSIDER_LOCKED] = (
+                    DEFAULT_ALWAYS_CONSIDER_LOCKED
+                )
+            if CONF_DOOR_OPEN_ACTION not in user_input:
+                user_input[CONF_DOOR_OPEN_ACTION] = DEFAULT_DOOR_OPEN_ACTION
+
+            if user_input[CONF_DOOR_OPEN_ACTION] != DOOR_OPEN_ACTION_NONE and not (
+                user_input.get(CONF_DOOR_SENSOR)
+            ):
+                errors[CONF_DOOR_OPEN_ACTION] = "door_sensor_required"
+                return self.async_show_form(
+                    step_id="init",
+                    data_schema=_get_options_schema(self.hass, user_input),
+                    errors=errors,
+                )
 
             options = {**self.config_entry.options, **user_input}
             return self.async_create_entry(title="", data=options)
@@ -273,6 +346,7 @@ class GimdowBLEOptionsFlow(OptionsFlowWithReload):
         return self.async_show_form(
             step_id="init",
             data_schema=_get_options_schema(self.hass, self.config_entry.options),
+            errors=errors,
         )
 
 

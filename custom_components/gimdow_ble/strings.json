@@ -127,6 +127,7 @@
   "options": {
     "error": {
       "device_not_registered": "Device is not registered in Tuya cloud",
+      "door_sensor_required": "A Door Sensor must be selected to use Action when Door Opens.",
       "invalid_auth": "Invalid Tuya IoT credentials",
       "login_error": "Login error ({code}): {msg}"
     },
@@ -137,10 +138,16 @@
           "adapter": "Bluetooth Adapter (Optional)",
           "unknown_state_action": "Action when Lock State is Unknown",
           "transition_timeout": "State Transition Timeout (seconds)",
-          "auto_lock_delay_fallback": "Auto-lock Fallback Delay (seconds)"
+          "auto_lock_delay_fallback": "Auto-lock Fallback Delay (seconds)",
+          "prevent_redundant_commands": "Prevent redundant lock/unlock commands",
+          "always_consider_locked": "Self-latching door (always consider locked when closed)",
+          "door_open_action": "Action when Door Opens"
         },
         "data_description": {
-          "unknown_state_action": "After a BLE reconnect the lock state is unknown until the motor physically moves. 'Confirm Last' and 'Force Lock Twice' resolve state automatically on reconnect. 'Double on Action' waits and resolves only when you issue the next lock or unlock command. Note: When State Transition Timeout is set to 0, all strategies use a 60-second minimum echo timeout."
+          "unknown_state_action": "After a BLE reconnect the lock state is unknown until the motor physically moves. 'Confirm Last' and 'Force Lock Twice' resolve state automatically on reconnect. 'Double on Action' waits and resolves only when you issue the next lock or unlock command. Note: When State Transition Timeout is set to 0, all strategies use a 60-second minimum echo timeout.",
+          "prevent_redundant_commands": "Skip sending lock/unlock commands when the lock is already in the requested state. Disable to force repeat commands (useful if lock state is out of sync).",
+          "always_consider_locked": "For doors that latch shut automatically with no exterior handle. Shows Locked whenever the door is closed (or no door sensor is configured), shows Unlocked while the door is open, and keeps Unknown unchanged. Pressing Unlock always pulls the latch even when redundant commands are prevented.",
+          "door_open_action": "Requires a Door Sensor. Automatically sends a BLE unlock command when the door opens while the lock reports Locked or Unknown (workaround for calibration edge cases or unknown state after reconnect). Delayed waits 10 seconds to avoid triggering on normal manual exits."
         },
         "description": "Configure optional settings for the Gimdow Lock."
       }
@@ -152,6 +159,13 @@
         "confirm_last": "Confirm last known state (auto on reconnect)",
         "double_on_action": "Keep unknown — double-command on next action",
         "force_lock_twice": "Force lock twice (auto on reconnect)"
+      }
+    },
+    "door_open_action": {
+      "options": {
+        "none": "Do nothing (default)",
+        "unlock_delayed": "Unlock after 10 s delay (when locked or unknown)",
+        "unlock_immediate": "Unlock immediately (when locked or unknown)"
       }
     }
   }

@@ -19,7 +19,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from custom_components.gimdow_ble.const import (
+    DEFAULT_ALWAYS_CONSIDER_LOCKED,
+    DEFAULT_DOOR_OPEN_ACTION,
+    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+    DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+)
 from custom_components.gimdow_ble.devices import GimdowBLEData
+from custom_components.gimdow_ble.gimdow_ble.lock_manager import LockTransitionState
 from custom_components.gimdow_ble.lock import GimdowBLELock, GimdowBLELockMapping
 
 
@@ -40,7 +47,14 @@ def _make_device(*, address: str = "AA:BB:CC:DD:EE:FF") -> MagicMock:
     return dev
 
 
-def _make_lock(device: MagicMock) -> tuple[GimdowBLELock, GimdowBLEData]:
+def _make_lock(
+    device: MagicMock,
+    *,
+    prevent_redundant_commands: bool = DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+    always_consider_locked: bool = DEFAULT_ALWAYS_CONSIDER_LOCKED,
+    door_open_action: str = DEFAULT_DOOR_OPEN_ACTION,
+    has_door_sensor: bool = False,
+) -> tuple[GimdowBLELock, GimdowBLEData]:
     mapping = GimdowBLELockMapping(
         lock_dp_id=46,
         unlock_dp_id=6,
@@ -59,6 +73,10 @@ def _make_lock(device: MagicMock) -> tuple[GimdowBLELock, GimdowBLEData]:
         door_update_signal="gimdow_door_update_test",
         virtual_auto_lock_signal="gimdow_virtual_auto_lock_test",
         virtual_auto_lock_time_signal="gimdow_virtual_auto_lock_time_test",
+        has_door_sensor=has_door_sensor,
+        prevent_redundant_commands=prevent_redundant_commands,
+        always_consider_locked=always_consider_locked,
+        door_open_action=door_open_action,
     )
     hass = MagicMock()
     entity = GimdowBLELock(
@@ -147,3 +165,102 @@ class TestAutoLockArmingOnConnect:
 
         entity._lock_manager.on_connected.assert_called_once()
         entity._lock_manager.arm_auto_lock_if_idle.assert_not_called()
+
+
+class TestAlwaysConsiderLockedEntity:
+    def test_forwards_options_into_lock_manager_config(self) -> None:
+        device = _make_device()
+        entity, _ = _make_lock(
+            device,
+            prevent_redundant_commands=False,
+            always_consider_locked=True,
+            door_open_action=DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+            has_door_sensor=True,
+        )
+        cfg = entity._lock_manager._config
+        assert cfg.prevent_redundant_commands is False
+        assert cfg.always_consider_locked is True
+        assert cfg.door_open_action == DOOR_OPEN_ACTION_UNLOCK_DELAYED
+
+    def test_disabled_preserves_raw_unlocked_state(self) -> None:
+        device = _make_device()
+        device.get_lock_state.return_value = False
+        entity, _ = _make_lock(device, always_consider_locked=False)
+        assert entity.is_locked is False
+
+    def test_truth_table_when_enabled(self) -> None:
+        device = _make_device()
+        entity, _ = _make_lock(
+            device, always_consider_locked=True, has_door_sensor=True
+        )
+
+        # No door open yet + raw unlocked → Locked
+        device.get_lock_state.return_value = False
+        assert entity.is_locked is True
+        assert entity.is_jammed is False
+
+        # Door closed + raw unlocked → Locked
+        entity._lock_manager.on_door_changed(False)
+        assert entity.is_locked is True
+        assert entity.is_jammed is False
+
+        # Door open + raw unlocked → Unlocked (and NOT jammed)
+        entity._lock_manager.on_door_changed(True)
+        assert entity.is_locked is False
+        assert entity.is_jammed is False
+        assert entity.extra_state_attributes == {"lock_blocked_reason": "none"}
+
+        # Door open + raw locked → Locked & Jammed (door_open_locked)
+        device.get_lock_state.return_value = True
+        assert entity.is_locked is True
+        assert entity.is_jammed is True
+        assert entity.extra_state_attributes == {
+            "lock_blocked_reason": "door_open_locked"
+        }
+
+        # Unknown (DP47 None or TIMEOUT_UNKNOWN) stays None
+        entity._lock_manager.on_door_changed(False)
+        device.get_lock_state.return_value = None
+        assert entity.is_locked is None
+
+        device.get_lock_state.return_value = False
+        entity._lock_manager._transition_state = LockTransitionState.TIMEOUT_UNKNOWN
+        assert entity.is_locked is None
+
+    def test_coordinator_update_passes_raw_state_not_overridden_locked(self) -> None:
+        device = _make_device()
+        device.get_lock_state.return_value = False
+        entity, _ = _make_lock(device, always_consider_locked=True)
+        entity.async_write_ha_state = MagicMock()
+        entity._lock_manager.on_coordinator_update = MagicMock()
+        entity._lock_manager.update_attribution = MagicMock(return_value=(False, None))
+
+        assert entity.is_locked is True
+        entity._handle_coordinator_update()
+
+        entity._lock_manager.on_coordinator_update.assert_called_once_with(
+            False, state_dp_updated=True
+        )
+        entity._lock_manager.update_attribution.assert_called_once_with(False, None)
+        assert entity._last_is_locked is False
+
+    def test_coordinator_update_forwards_state_dp_updated_from_last_updated_dp_ids(
+        self,
+    ) -> None:
+        device = _make_device()
+        device.get_lock_state.return_value = False
+        entity, _ = _make_lock(device, always_consider_locked=True)
+        entity.async_write_ha_state = MagicMock()
+        entity._lock_manager.on_coordinator_update = MagicMock()
+
+        entity._coordinator.last_updated_dp_ids = frozenset({9})  # battery only
+        entity._handle_coordinator_update()
+        entity._lock_manager.on_coordinator_update.assert_called_with(
+            False, state_dp_updated=False
+        )
+
+        entity._coordinator.last_updated_dp_ids = frozenset({47})
+        entity._handle_coordinator_update()
+        entity._lock_manager.on_coordinator_update.assert_called_with(
+            False, state_dp_updated=True
+        )
