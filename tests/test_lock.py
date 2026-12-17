@@ -238,6 +238,29 @@ class TestAlwaysConsiderLockedEntity:
         assert entity.is_locked is True
         entity._handle_coordinator_update()
 
-        entity._lock_manager.on_coordinator_update.assert_called_once_with(False)
+        entity._lock_manager.on_coordinator_update.assert_called_once_with(
+            False, state_dp_updated=True
+        )
         entity._lock_manager.update_attribution.assert_called_once_with(False, None)
         assert entity._last_is_locked is False
+
+    def test_coordinator_update_forwards_state_dp_updated_from_last_updated_dp_ids(
+        self,
+    ) -> None:
+        device = _make_device()
+        device.get_lock_state.return_value = False
+        entity, _ = _make_lock(device, always_consider_locked=True)
+        entity.async_write_ha_state = MagicMock()
+        entity._lock_manager.on_coordinator_update = MagicMock()
+
+        entity._coordinator.last_updated_dp_ids = frozenset({9})  # battery only
+        entity._handle_coordinator_update()
+        entity._lock_manager.on_coordinator_update.assert_called_with(
+            False, state_dp_updated=False
+        )
+
+        entity._coordinator.last_updated_dp_ids = frozenset({47})
+        entity._handle_coordinator_update()
+        entity._lock_manager.on_coordinator_update.assert_called_with(
+            False, state_dp_updated=True
+        )

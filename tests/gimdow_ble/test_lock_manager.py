@@ -1239,19 +1239,37 @@ class TestRedundantCommandsOption:
         await mgr_unlocked.unlock()
         dev_unlocked.send_control_datapoint.assert_not_awaited()
 
-    async def test_redundant_lock_sends_without_transition_timeout_or_attribution(
+    async def test_redundant_lock_shows_locking_and_clears_only_on_fresh_dp47_or_soft_timeout(
         self,
     ) -> None:
         mgr, _, device = _make_manager(
             is_locked_return=True,
-            transition_timeout=60,
+            transition_timeout=0.05,
             prevent_redundant_commands=False,
         )
         await mgr.lock()
         device.send_control_datapoint.assert_awaited_once_with(46, True)
+        assert mgr.is_locking is True
+        assert mgr._transition_timeout_task is not None
+        assert mgr.pending_action_source is None
+
+        # Unrelated DP push (state_dp_updated=False) must NOT clear LOCKING
+        mgr.on_coordinator_update(True, state_dp_updated=False)
+        assert mgr.is_locking is True
+
+        # Fresh DP47 echo clears LOCKING and cancels timeout
+        mgr.on_coordinator_update(True, state_dp_updated=True)
         assert mgr.is_locking is False
         assert mgr._transition_timeout_task is None
-        assert mgr.pending_action_source is None
+
+        # Without fresh DP47 echo, soft timeout returns cleanly to IDLE (NOT TIMEOUT_UNKNOWN)
+        mgr._attempt_timeout_recovery = MagicMock()
+        await mgr.lock()
+        assert mgr.is_locking is True
+        await asyncio.sleep(0.1)
+        assert mgr.is_locking is False
+        assert mgr.is_timeout_unknown is False
+        mgr._attempt_timeout_recovery.assert_not_called()
 
     async def test_redundant_lock_still_defers_when_door_open(self) -> None:
         mgr, _, device = _make_manager(
@@ -1264,7 +1282,7 @@ class TestRedundantCommandsOption:
         device.send_control_datapoint.assert_not_awaited()
         assert mgr.pending.reason == LockBlockedReason.DOOR_OPEN_PENDING
 
-    async def test_redundant_unlock_sends_without_transition_timeout_or_attribution(
+    async def test_redundant_unlock_shows_unlocking_and_clears_on_echo_or_exception(
         self,
     ) -> None:
         mgr, _, device = _make_manager(
@@ -1280,10 +1298,36 @@ class TestRedundantCommandsOption:
         ) as mock_acl:
             await mgr.unlock()
         device.send_control_datapoint.assert_awaited_once_with(6, True)
-        assert mgr.is_unlocking is False
-        assert mgr._transition_timeout_task is None
+        assert mgr.is_unlocking is True
+        assert mgr._transition_timeout_task is not None
         assert mgr.pending_action_source is None
         mock_acl.assert_called_once()
+
+        # Unrelated DP push keeps UNLOCKING; fresh DP47 clears it
+        mgr.on_coordinator_update(False, state_dp_updated=False)
+        assert mgr.is_unlocking is True
+        mgr.on_coordinator_update(False, state_dp_updated=True)
+        assert mgr.is_unlocking is False
+        assert mgr._transition_timeout_task is None
+
+        # Exception during redundant unlock resets UNLOCKING and cancels timeout
+        device.send_control_datapoint = AsyncMock(side_effect=Exception("BLE error"))
+        with pytest.raises(Exception, match="BLE error"):
+            await mgr.unlock()
+        assert mgr.is_unlocking is False
+        assert mgr._transition_timeout_task is None
+
+    async def test_redundant_lock_exception_clears_is_locking(self) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            transition_timeout=60,
+            prevent_redundant_commands=False,
+        )
+        device.send_control_datapoint = AsyncMock(side_effect=Exception("BLE error"))
+        with pytest.raises(Exception, match="BLE error"):
+            await mgr.lock()
+        assert mgr.is_locking is False
+        assert mgr._transition_timeout_task is None
 
     async def test_internal_auto_lock_and_door_close_still_skip_when_locked(
         self,
@@ -1310,7 +1354,7 @@ class TestRedundantCommandsOption:
 
 
 class TestAlwaysConsiderLockedInteraction:
-    async def test_unlock_bypasses_guard_even_when_prevent_redundant_true(
+    async def test_unlock_shows_unlocking_and_clears_on_door_open_or_dp47_echo(
         self,
     ) -> None:
         mgr, _, device = _make_manager(
@@ -1318,12 +1362,27 @@ class TestAlwaysConsiderLockedInteraction:
             transition_timeout=60,
             prevent_redundant_commands=True,
             always_consider_locked=True,
+            has_door_sensor=True,
         )
+        mgr.on_door_changed(False)
         await mgr.unlock()
         device.send_control_datapoint.assert_awaited_once_with(6, True)
+        assert mgr.is_unlocking is True
+        assert mgr._transition_timeout_task is not None
+        assert mgr.pending_action_source is None
+
+        # Opening the self-latching door confirms unlatch and clears UNLOCKING
+        mgr.on_door_changed(True)
         assert mgr.is_unlocking is False
         assert mgr._transition_timeout_task is None
-        assert mgr.pending_action_source is None
+
+        # Fresh DP47 echo also clears UNLOCKING when door hasn't opened yet
+        mgr.on_door_changed(False)
+        await mgr.unlock()
+        assert mgr.is_unlocking is True
+        mgr.on_coordinator_update(False, state_dp_updated=True)
+        assert mgr.is_unlocking is False
+        assert mgr._transition_timeout_task is None
 
     async def test_lock_still_skips_when_already_locked_and_prevent_true(self) -> None:
         mgr, _, device = _make_manager(

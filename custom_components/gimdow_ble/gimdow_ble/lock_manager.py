@@ -177,6 +177,7 @@ class GimdowBLELockManager:
         self._on_state_change = on_state_change
 
         self._transition_state: LockTransitionState = LockTransitionState.IDLE
+        self._awaiting_fresh_state_echo: bool = False
 
         # Deferred lock intent
         self._pending = PendingLockIntent(on_state_change)
@@ -298,6 +299,15 @@ class GimdowBLELockManager:
                 # Skip auto-lock timer — the lock task above is already in flight.
                 return
         elif was_known and not prev:
+            if (
+                self._awaiting_fresh_state_echo
+                and self._transition_state == LockTransitionState.UNLOCKING
+            ):
+                # Redundant unlock (e.g. pulling a self-latching door) where
+                # opening the door confirms the unlatch immediately.
+                self._transition_state = LockTransitionState.IDLE
+                self._awaiting_fresh_state_echo = False
+                self._cancel_transition_timeout()
             self._maybe_schedule_door_open_unlock()
 
         # When the door opens, start_auto_lock_timer() is called so that if the timer
@@ -330,6 +340,7 @@ class GimdowBLELockManager:
         # both the BLE callback and the coordinator grace-expiry path call on_connected).
         if not self._resolution_active:
             self._transition_state = LockTransitionState.IDLE
+            self._awaiting_fresh_state_echo = False
             self._cancel_transition_timeout()
 
         action = self._config.unknown_state_action
@@ -369,7 +380,9 @@ class GimdowBLELockManager:
                     name="gimdow_force_lock_twice_resolution",
                 )
 
-    def on_coordinator_update(self, is_locked: bool | None) -> None:
+    def on_coordinator_update(
+        self, is_locked: bool | None, *, state_dp_updated: bool = True
+    ) -> None:
         """Called by the HA entity after every coordinator update.
 
         Only clear the transition flag whose *target* state has been reached:
@@ -385,19 +398,26 @@ class GimdowBLELockManager:
 
         if is_locked is not None:
             self._last_known_state = is_locked
+            can_clear_transition = (
+                not self._awaiting_fresh_state_echo or state_dp_updated
+            )
             target_reached = (
-                (
-                    is_locked is False
-                    and self._transition_state == LockTransitionState.UNLOCKING
-                )
-                or (
-                    is_locked is True
-                    and self._transition_state == LockTransitionState.LOCKING
+                can_clear_transition
+                and (
+                    (
+                        is_locked is False
+                        and self._transition_state == LockTransitionState.UNLOCKING
+                    )
+                    or (
+                        is_locked is True
+                        and self._transition_state == LockTransitionState.LOCKING
+                    )
                 )
                 or self._transition_state == LockTransitionState.TIMEOUT_UNKNOWN
             )
             if target_reached:
                 self._transition_state = LockTransitionState.IDLE
+                self._awaiting_fresh_state_echo = False
                 self._cancel_transition_timeout()
 
         # Safety net: if unlocked with no timer and auto-lock is on, restart timer
@@ -502,12 +522,22 @@ class GimdowBLELockManager:
                 "[%s] Already locked — sending redundant lock command.",
                 self._device.address,
             )
+            if self._transition_state != LockTransitionState.TIMEOUT_UNKNOWN:
+                self._transition_state = LockTransitionState.LOCKING
+                self._awaiting_fresh_state_echo = True
+                self._start_transition_timeout(mark_unknown_on_timeout=False)
+                self._on_state_change()
             try:
                 await self._device.send_control_datapoint(
                     self._config.lock_dp_id, self._config.lock_value
                 )
             except Exception as e:
                 _LOGGER.error("[%s] redundant lock() failed: %s", self._device.address, e)
+                if self._awaiting_fresh_state_echo:
+                    self._transition_state = LockTransitionState.IDLE
+                    self._awaiting_fresh_state_echo = False
+                    self._cancel_transition_timeout()
+                    self._on_state_change()
                 raise
             return
 
@@ -575,6 +605,11 @@ class GimdowBLELockManager:
                 "[%s] Already unlocked — sending redundant unlock command.",
                 self._device.address,
             )
+            if self._transition_state != LockTransitionState.TIMEOUT_UNKNOWN:
+                self._transition_state = LockTransitionState.UNLOCKING
+                self._awaiting_fresh_state_echo = True
+                self._start_transition_timeout(mark_unknown_on_timeout=False)
+                self._on_state_change()
             try:
                 dp = await self._device.send_control_datapoint(
                     self._config.unlock_dp_id, self._config.unlock_value
@@ -585,6 +620,11 @@ class GimdowBLELockManager:
                 _LOGGER.error(
                     "[%s] redundant unlock() failed: %s", self._device.address, e
                 )
+                if self._awaiting_fresh_state_echo:
+                    self._transition_state = LockTransitionState.IDLE
+                    self._awaiting_fresh_state_echo = False
+                    self._cancel_transition_timeout()
+                    self._on_state_change()
                 raise
             return
 
@@ -902,21 +942,34 @@ class GimdowBLELockManager:
     # Transition Timeout Timer
     # ------------------------------------------------------------------
 
-    def _start_transition_timeout(self) -> None:
+    def _start_transition_timeout(
+        self, *, mark_unknown_on_timeout: bool = True
+    ) -> None:
         self._cancel_transition_timeout()
         timeout = self._config.transition_timeout
-        if timeout <= 0:
+        if not mark_unknown_on_timeout:
+            timeout = timeout if timeout > 0 else 20
+        elif timeout <= 0:
             return
 
         async def _timeout_task():
             await asyncio.sleep(timeout)
-            _LOGGER.warning(
-                "[%s] Transition timeout reached. Marking state as Unknown.",
-                self._device.address,
-            )
-            self._transition_state = LockTransitionState.TIMEOUT_UNKNOWN
-            self._on_state_change()
-            self._attempt_timeout_recovery()
+            if mark_unknown_on_timeout:
+                _LOGGER.warning(
+                    "[%s] Transition timeout reached. Marking state as Unknown.",
+                    self._device.address,
+                )
+                self._transition_state = LockTransitionState.TIMEOUT_UNKNOWN
+                self._on_state_change()
+                self._attempt_timeout_recovery()
+            else:
+                _LOGGER.debug(
+                    "[%s] Redundant transition timeout reached; returning to idle.",
+                    self._device.address,
+                )
+                self._transition_state = LockTransitionState.IDLE
+                self._awaiting_fresh_state_echo = False
+                self._on_state_change()
 
         self._transition_timeout_task = self._hass.async_create_task(
             _timeout_task(), name="gimdow_transition_timeout"

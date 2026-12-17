@@ -244,7 +244,15 @@ class GimdowBLELock(GimdowBLEEntity, LockEntity):
         self._was_connected = is_connected
 
         locked = self._raw_is_locked
-        self._lock_manager.on_coordinator_update(locked)
+        last_dps = getattr(self._coordinator, "last_updated_dp_ids", None)
+        state_dp_updated = (
+            self._mapping.state_dp_id in last_dps
+            if isinstance(last_dps, (set, frozenset))
+            else True
+        )
+        self._lock_manager.on_coordinator_update(
+            locked, state_dp_updated=state_dp_updated
+        )
         did_change, changed_by = self._lock_manager.update_attribution(
             locked, self._last_is_locked
         )
