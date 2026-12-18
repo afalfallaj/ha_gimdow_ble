@@ -10,13 +10,17 @@ from unittest.mock import MagicMock, patch
 from custom_components.gimdow_ble.const import (
     CONF_ALWAYS_CONSIDER_LOCKED,
     CONF_AUTO_LOCK_DELAY_FALLBACK,
+    CONF_CONNECTION_MODE,
     CONF_DOOR_OPEN_ACTION,
     CONF_DOOR_SENSOR,
     CONF_PREVENT_REDUNDANT_COMMANDS,
     CONF_TRANSITION_TIMEOUT,
     CONF_UNKNOWN_STATE_ACTION,
+    CONNECTION_MODE_ON_DEMAND,
+    CONNECTION_MODE_PERSISTENT,
     DEFAULT_ALWAYS_CONSIDER_LOCKED,
     DEFAULT_AUTO_LOCK_DELAY_FALLBACK,
+    DEFAULT_CONNECTION_MODE,
     DEFAULT_DOOR_OPEN_ACTION,
     DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     DEFAULT_UNKNOWN_STATE_ACTION,
@@ -130,6 +134,7 @@ class TestOptionsFlow:
         schema_keys = {k.schema: k for k in res["data_schema"].schema}
         assert schema_keys[CONF_PREVENT_REDUNDANT_COMMANDS].default is True
         assert schema_keys[CONF_ALWAYS_CONSIDER_LOCKED].default is False
+        assert schema_keys[CONF_CONNECTION_MODE].default == CONNECTION_MODE_PERSISTENT
         assert (
             schema_keys[CONF_DOOR_OPEN_ACTION].description["suggested_value"]
             == DOOR_OPEN_ACTION_NONE
@@ -144,6 +149,7 @@ class TestOptionsFlow:
         res = await flow.async_step_init(
             {
                 CONF_DOOR_SENSOR: "binary_sensor.front_door",
+                CONF_CONNECTION_MODE: CONNECTION_MODE_ON_DEMAND,
                 CONF_PREVENT_REDUNDANT_COMMANDS: False,
                 CONF_ALWAYS_CONSIDER_LOCKED: True,
                 CONF_DOOR_OPEN_ACTION: DOOR_OPEN_ACTION_UNLOCK_DELAYED,
@@ -153,6 +159,7 @@ class TestOptionsFlow:
         assert res["type"] == "create_entry"
         data = res["data"]
         assert data[CONF_DOOR_SENSOR] == "binary_sensor.front_door"
+        assert data[CONF_CONNECTION_MODE] == CONNECTION_MODE_ON_DEMAND
         assert data[CONF_PREVENT_REDUNDANT_COMMANDS] is False
         assert data[CONF_ALWAYS_CONSIDER_LOCKED] is True
         assert data[CONF_DOOR_OPEN_ACTION] == DOOR_OPEN_ACTION_UNLOCK_DELAYED
@@ -165,6 +172,7 @@ class TestOptionsFlow:
         # Empty submission fills all defaults
         res_empty = await flow.async_step_init({})
         assert res_empty["type"] == "create_entry"
+        assert res_empty["data"][CONF_CONNECTION_MODE] == DEFAULT_CONNECTION_MODE
         assert (
             res_empty["data"][CONF_PREVENT_REDUNDANT_COMMANDS]
             is DEFAULT_PREVENT_REDUNDANT_COMMANDS

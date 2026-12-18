@@ -3,9 +3,11 @@
 from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING, Callable, Generic, TypeVar
 import logging
 
+from homeassistant.components import bluetooth
 from homeassistant.components.persistent_notification import (
     async_create as pn_async_create,
     async_dismiss as pn_async_dismiss,
@@ -33,6 +35,7 @@ from .gimdow_ble.const import DP_LOCK_MOTOR_STATE
 
 if TYPE_CHECKING:
     from home_assistant_bluetooth import BluetoothServiceInfoBleak
+    from homeassistant.config_entries import ConfigEntry
     from .cloud import HASSGimdowBLEDeviceManager
 from .const import (
     DEFAULT_ALWAYS_CONSIDER_LOCKED,
@@ -41,6 +44,7 @@ from .const import (
     DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     DEVICE_DEF_MANUFACTURER,
     DOMAIN,
+    ON_DEMAND_REFRESH_INTERVAL,
     SET_DISCONNECTED_DELAY,
     DEFAULT_UNKNOWN_STATE_ACTION,
 )
@@ -107,23 +111,71 @@ class GimdowBLEEntity(CoordinatorEntity["GimdowBLECoordinator"]):
 class GimdowBLECoordinator(DataUpdateCoordinator[GimdowBLEDevice]):
     """Data coordinator for receiving Gimdow BLE updates."""
 
-    def __init__(self, hass: HomeAssistant, device: GimdowBLEDevice) -> None:
-        """Initialise the coordinator."""
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        device: GimdowBLEDevice,
+        *,
+        on_demand: bool = False,
+        config_entry: ConfigEntry | None = None,
+    ) -> None:
+        """Initialise the coordinator.
+
+        Persistent mode: reachability follows the BLE link (10-minute grace).
+        On-demand mode: the link is only up for commands and the periodic
+        refresh, so reachability follows the lock's adverts instead (HA's
+        bluetooth unavailable tracking plus the 10-minute grace).
+        """
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=None,
+            update_interval=(
+                timedelta(seconds=ON_DEMAND_REFRESH_INTERVAL) if on_demand else None
+            ),
+            config_entry=config_entry,
         )
         self._device = device
+        self._on_demand = on_demand
         self._disconnected: bool = False
         self.last_updated_dp_ids: frozenset[int] = frozenset()
         self._unsub_disconnect: CALLBACK_TYPE | None = None
         self._unregister_callbacks: list[Callable[[], None]] = [
             device.register_connected_callback(self._async_handle_connect),
             device.register_callback(self._async_handle_update),
-            device.register_disconnected_callback(self._async_handle_disconnect),
         ]
+        if on_demand:
+            self._unregister_callbacks.append(
+                bluetooth.async_track_unavailable(
+                    hass,
+                    self._async_handle_unavailable,
+                    device.address.upper(),
+                    connectable=True,
+                )
+            )
+        else:
+            self._unregister_callbacks.append(
+                device.register_disconnected_callback(self._async_handle_disconnect)
+            )
+        self._async_handle_disconnect()
+
+    @callback
+    def async_handle_advertisement(self) -> None:
+        """Handle an advert from the lock on the active adapter (on-demand mode).
+
+        An advert proves reachability, cancelling the disconnect grace timer or
+        restoring availability after an outage.
+        """
+        if not self._on_demand:
+            return
+        if self._disconnected or self._unsub_disconnect is not None:
+            self._async_handle_connect()
+
+    @callback
+    def _async_handle_unavailable(
+        self, _service_info: BluetoothServiceInfoBleak
+    ) -> None:
+        """HA stopped seeing adverts (on-demand mode); start the grace timer."""
         self._async_handle_disconnect()
 
     @property
@@ -159,6 +211,9 @@ class GimdowBLECoordinator(DataUpdateCoordinator[GimdowBLEDevice]):
 
     async def _async_update_data(self) -> GimdowBLEDevice:
         """Fetch data from the device."""
+        if self._on_demand and self._disconnected:
+            self.last_updated_dp_ids = frozenset()
+            return self._device
         try:
             await asyncio.wait_for(self._device.update(), timeout=30)
         except asyncio.TimeoutError:
@@ -170,6 +225,7 @@ class GimdowBLECoordinator(DataUpdateCoordinator[GimdowBLEDevice]):
             )
         except Exception as err:
             raise UpdateFailed(f"Error polling {self._device.address}: {err}") from err
+        self.last_updated_dp_ids = frozenset()
         return self._device
 
     @callback

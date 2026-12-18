@@ -30,9 +30,12 @@ from custom_components.gimdow_ble.gimdow_ble.lock_manager import LockTransitionS
 from custom_components.gimdow_ble.lock import GimdowBLELock, GimdowBLELockMapping
 
 
-def _make_device(*, address: str = "AA:BB:CC:DD:EE:FF") -> MagicMock:
+def _make_device(
+    *, address: str = "AA:BB:CC:DD:EE:FF", on_demand: bool = False
+) -> MagicMock:
     dev = MagicMock()
     dev.address = address
+    dev.on_demand = on_demand
     dev.category = "jtmspro"
     dev.product_id = "rlyxv7pe"
     dev.name = "My Lock"
@@ -264,3 +267,26 @@ class TestAlwaysConsiderLockedEntity:
         entity._lock_manager.on_coordinator_update.assert_called_with(
             False, state_dp_updated=True
         )
+
+
+# ---------------------------------------------------------------------------
+# On-demand connection mode
+# ---------------------------------------------------------------------------
+
+
+class TestOnDemandHandshake:
+    def test_handshake_does_not_call_on_connected_in_on_demand_mode(self) -> None:
+        entity, _ = _make_lock(_make_device(on_demand=True))
+        assert entity._lock_manager._config.on_demand is True
+        entity._lock_manager = MagicMock()
+        entity.async_write_ha_state = MagicMock()
+        entity._on_ble_reconnected()
+        entity._lock_manager.on_connected.assert_not_called()
+
+    def test_handshake_calls_on_connected_in_persistent_mode(self) -> None:
+        entity, _ = _make_lock(_make_device(on_demand=False))
+        assert entity._lock_manager._config.on_demand is False
+        entity._lock_manager = MagicMock()
+        entity.async_write_ha_state = MagicMock()
+        entity._on_ble_reconnected()
+        entity._lock_manager.on_connected.assert_called_once()

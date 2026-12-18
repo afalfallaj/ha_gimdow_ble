@@ -41,11 +41,16 @@ class _DataUpdateCoordinator:
         self.hass = hass
         self.logger = logger
         self.name = name
+        self.update_interval = update_interval
+        self.config_entry = kwargs.get("config_entry")
 
     def async_update_listeners(self) -> None:
         pass
 
     def async_set_updated_data(self, data) -> None:
+        pass
+
+    async def async_shutdown(self) -> None:
         pass
 
     def __class_getitem__(cls, item):

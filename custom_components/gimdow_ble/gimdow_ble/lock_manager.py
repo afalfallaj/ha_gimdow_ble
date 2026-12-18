@@ -98,6 +98,10 @@ class LockManagerConfig:
     prevent_redundant_commands: bool = DEFAULT_PREVENT_REDUNDANT_COMMANDS
     always_consider_locked: bool = DEFAULT_ALWAYS_CONSIDER_LOCKED
     door_open_action: str = DEFAULT_DOOR_OPEN_ACTION
+    # On-demand connection mode: the known state can be stale (a manual
+    # operation while no BLE link is up is never reported, not even on the next
+    # connection), so commands are always sent via the safe redundant path.
+    on_demand: bool = False
 
 
 class PendingLockIntent:
@@ -284,14 +288,18 @@ class GimdowBLELockManager:
                     self._device.address,
                 )
                 is_locked = self._device.get_lock_state(self._config.state_dp_id)
-                if is_locked:
+                if is_locked and not self._config.on_demand:
                     # Already locked (e.g. manually locked while door was open);
                     # just clear pending — no motor command needed, no timeout to set.
                     self._pending.clear()
                     return
                 # Set LOCKING before clearing PENDING so the UI shows "Locking" not "Unlocked"
                 self._transition_state = LockTransitionState.LOCKING
-                self._start_transition_timeout()
+                if is_locked:
+                    self._awaiting_fresh_state_echo = True
+                    self._start_transition_timeout(mark_unknown_on_timeout=False)
+                else:
+                    self._start_transition_timeout()
                 self._pending.clear()
                 self._door_close_lock_task = self._hass.async_create_task(
                     self.lock(), name="gimdow_door_close_lock"
@@ -486,7 +494,10 @@ class GimdowBLELockManager:
 
         # --- Already locked ---
         already_locked = is_locked is True
-        if already_locked and self._config.prevent_redundant_commands:
+        allow_redundant_lock = (
+            not self._config.prevent_redundant_commands or self._config.on_demand
+        )
+        if already_locked and not allow_redundant_lock:
             _LOGGER.debug(
                 "[%s] Already locked — no command sent.", self._device.address
             )
@@ -593,6 +604,7 @@ class GimdowBLELockManager:
         allow_redundant_unlock = (
             not self._config.prevent_redundant_commands
             or self._config.always_consider_locked
+            or self._config.on_demand
         )
         if already_unlocked and not allow_redundant_unlock:
             _LOGGER.debug(

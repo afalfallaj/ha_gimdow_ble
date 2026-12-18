@@ -39,6 +39,7 @@ Designed from the ground up for stability and speed, this custom component uses 
   - **Auto-lock on close**: if a lock command was blocked by an open door, the lock engages the moment the door shuts.
 - **Virtual auto-lock** — configurable countdown timer that re-locks after unlock, with door-sensor awareness.
 - **Unknown-state recovery** — three selectable strategies for recovering lock position after a BLE reconnect.
+- **Battery-saver connection mode** — optional on-demand BLE connection instead of a permanently held link.
 - **Bluetooth adapter pinning** — optionally pin connections, discovery callbacks, and reconnects to a specific adapter or ESPHome proxy.
 - **Self-latching door & door-open unlock** — optional closed-door lock state mode for doors without exterior handles, plus automatic unlock when a door opens while locked or unknown.
 - **Redundant command control** — prevents unnecessary duplicate motor commands by default, or allows repeat commands when lock state is out of sync.
@@ -206,9 +207,22 @@ Determines how the integration recovers lock position after a BLE reconnect or r
 
 Maximum time (seconds) the integration waits for a lock or unlock transition to be confirmed by the device before falling back to an Unknown state. Range: **0–300 s** (default: **60 s**). Set to **0** to disable normal transition timeouts (unknown-state recovery strategies still enforce a 60-second minimum echo timeout).
 
+### Connection Mode
+
+How the integration uses the Bluetooth link to the lock.
+
+| Mode | Behavior | Trade-off |
+|------|----------|-----------|
+| **Persistent** *(default)* | Keeps the link open, renewing the lock's 60 s session every 45 s, and reconnects after any drop. | Manual operations (key, knob, keypad) show up in HA immediately. The lock's radio stays active all the time, which uses more battery. |
+| **On Demand** | Connects only to send a command or for an hourly status refresh (battery, etc.), then closes the link after 30 s without traffic. Availability follows the lock's Bluetooth adverts instead of the link. | Saves battery. Each command takes ~1–3 s longer (connect + handshake first). Manual operations done while no link is up are never reported by the lock (not in adverts and not on the next connection), so lock/unlock commands are always sent even when the lock already appears to be in the target state (using a soft timeout so no-op echoes never trigger `Unknown`). |
+
+Notes for **On Demand** mode:
+- **Double on Action** *(default)* is recommended as the Unknown State Strategy when using On Demand mode.
+- When a **Bluetooth Adapter** is pinned, Home Assistant's underlying `async_track_unavailable` advert tracking is still global across scanners (if another scanner still hears the lock while the pinned adapter cannot, the lock can stay `available`).
+
 ### Prevent Redundant Lock/Unlock Commands
 
-Enabled by default. Skips sending a lock or unlock command when Home Assistant already believes the lock is in the requested state.
+Enabled by default. Skips sending a lock or unlock command when Home Assistant already believes the lock is in the requested state. *(On Demand connection mode always sends lock/unlock commands regardless of this setting.)*
 
 Disable this option if the lock position occasionally goes out of sync and you want repeat **Lock** / **Unlock** button presses to dispatch to the motor anyway. Repeat commands display `Locking` / `Unlocking` feedback while awaiting a fresh DP47 echo and use a soft timeout that returns cleanly without forcing `Unknown` or leaking attribution.
 

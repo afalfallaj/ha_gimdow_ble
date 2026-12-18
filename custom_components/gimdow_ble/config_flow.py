@@ -60,10 +60,14 @@ from .const import (
     CONF_ADAPTER,
     CONF_UNKNOWN_STATE_ACTION,
     CONF_TRANSITION_TIMEOUT,
+    CONF_CONNECTION_MODE,
     CONF_PREVENT_REDUNDANT_COMMANDS,
     CONF_ALWAYS_CONSIDER_LOCKED,
     CONF_DOOR_OPEN_ACTION,
+    CONNECTION_MODE_ON_DEMAND,
+    CONNECTION_MODE_PERSISTENT,
     DEFAULT_AUTO_LOCK_DELAY_FALLBACK,
+    DEFAULT_CONNECTION_MODE,
     DEFAULT_UNKNOWN_STATE_ACTION,
     DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     DEFAULT_ALWAYS_CONSIDER_LOCKED,
@@ -255,6 +259,20 @@ def _get_options_schema(hass, defaults: dict | None = None) -> vol.Schema:
 
     schema[
         vol.Optional(
+            CONF_CONNECTION_MODE,
+            default=defaults.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE),
+        )
+    ] = SelectSelector(
+        SelectSelectorConfig(
+            options=[CONNECTION_MODE_PERSISTENT, CONNECTION_MODE_ON_DEMAND],
+            mode=SelectSelectorMode.DROPDOWN,
+            custom_value=False,
+            translation_key=CONF_CONNECTION_MODE,
+        )
+    )
+
+    schema[
+        vol.Optional(
             CONF_PREVENT_REDUNDANT_COMMANDS,
             default=defaults.get(
                 CONF_PREVENT_REDUNDANT_COMMANDS,
@@ -319,6 +337,8 @@ class GimdowBLEOptionsFlow(OptionsFlowWithReload):
                 user_input[CONF_AUTO_LOCK_DELAY_FALLBACK] = (
                     DEFAULT_AUTO_LOCK_DELAY_FALLBACK
                 )
+            if CONF_CONNECTION_MODE not in user_input:
+                user_input[CONF_CONNECTION_MODE] = DEFAULT_CONNECTION_MODE
             if CONF_PREVENT_REDUNDANT_COMMANDS not in user_input:
                 user_input[CONF_PREVENT_REDUNDANT_COMMANDS] = (
                     DEFAULT_PREVENT_REDUNDANT_COMMANDS

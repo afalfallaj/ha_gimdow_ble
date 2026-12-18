@@ -9,12 +9,15 @@ import pytest
 from custom_components.gimdow_ble import (
     _async_resolve_ble_device,
     async_setup_entry,
+    async_unload_entry,
 )
 from custom_components.gimdow_ble.const import (
     CONF_ADAPTER,
     CONF_ALWAYS_CONSIDER_LOCKED,
+    CONF_CONNECTION_MODE,
     CONF_DOOR_OPEN_ACTION,
     CONF_PREVENT_REDUNDANT_COMMANDS,
+    CONNECTION_MODE_ON_DEMAND,
     DOOR_OPEN_ACTION_NONE,
     DOOR_OPEN_ACTION_UNLOCK_DELAYED,
 )
@@ -300,3 +303,97 @@ class TestAsyncSetupEntryAdapterPinning:
         assert entry.runtime_data.prevent_redundant_commands is False
         assert entry.runtime_data.always_consider_locked is True
         assert entry.runtime_data.door_open_action == DOOR_OPEN_ACTION_UNLOCK_DELAYED
+
+    async def test_setup_on_demand_wires_device_coordinator_and_pinned_advert_only(
+        self,
+    ) -> None:
+        hass = MagicMock()
+        hass.config_entries = MagicMock()
+        hass.config_entries.async_forward_entry_setups = AsyncMock()
+        hass.bus = MagicMock()
+
+        pinned_addr = "11:22:33:44:55:66"
+        other_addr = "22:33:44:55:66:77"
+        entry = _make_entry(adapter=pinned_addr)
+        entry.options[CONF_CONNECTION_MODE] = CONNECTION_MODE_ON_DEMAND
+
+        pinned_dev = _make_scanner_device(pinned_addr)
+        other_dev = _make_scanner_device(other_addr)
+        mock_device = MagicMock()
+        mock_device.address = "AA:BB:CC:DD:EE:FF"
+        mock_device.initialize = AsyncMock()
+        mock_coordinator = MagicMock()
+        mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+
+        registered_callbacks: list = []
+
+        def _capture_register(_hass, cb, matcher, _mode):
+            registered_callbacks.append((cb, matcher))
+            return MagicMock()
+
+        with (
+            patch.object(
+                bluetooth,
+                "async_scanner_devices_by_address",
+                return_value=[other_dev, pinned_dev],
+            ),
+            patch.object(
+                bluetooth, "async_register_callback", side_effect=_capture_register
+            ),
+            patch("custom_components.gimdow_ble.HASSGimdowBLEDeviceManager"),
+            patch(
+                "custom_components.gimdow_ble.GimdowBLEDevice",
+                return_value=mock_device,
+            ),
+            patch(
+                "custom_components.gimdow_ble.get_device_product_info",
+                return_value=MagicMock(),
+            ),
+            patch(
+                "custom_components.gimdow_ble.GimdowBLECoordinator",
+                return_value=mock_coordinator,
+            ) as coord_cls,
+        ):
+            result = await async_setup_entry(hass, entry)
+
+        assert result is True
+        mock_device.set_on_demand.assert_called_once_with(True)
+        assert coord_cls.call_args.kwargs["on_demand"] is True
+        assert coord_cls.call_args.kwargs["config_entry"] is entry
+
+        update_cb, _ = registered_callbacks[0]
+        # Non-pinned scanner advert must NOT call async_handle_advertisement
+        update_cb(
+            MagicMock(
+                source=other_addr,
+                device=other_dev.ble_device,
+                advertisement=other_dev.advertisement,
+            ),
+            bluetooth.BluetoothChange.ADVERTISEMENT,
+        )
+        mock_coordinator.async_handle_advertisement.assert_not_called()
+
+        # Pinned scanner advert MUST call async_handle_advertisement
+        update_cb(
+            MagicMock(
+                source=pinned_addr,
+                device=pinned_dev.ble_device,
+                advertisement=pinned_dev.advertisement,
+            ),
+            bluetooth.BluetoothChange.ADVERTISEMENT,
+        )
+        mock_coordinator.async_handle_advertisement.assert_called_once()
+
+    async def test_unload_calls_coordinator_async_shutdown(self) -> None:
+        hass = MagicMock()
+        hass.config_entries = MagicMock()
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+        entry = _make_entry()
+        entry.runtime_data = MagicMock()
+        entry.runtime_data.coordinator.async_shutdown = AsyncMock()
+        entry.runtime_data.device.stop = AsyncMock()
+
+        assert await async_unload_entry(hass, entry) is True
+        entry.runtime_data.coordinator.stop.assert_called_once()
+        entry.runtime_data.coordinator.async_shutdown.assert_awaited_once()
+        entry.runtime_data.device.stop.assert_awaited_once()

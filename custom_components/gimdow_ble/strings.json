@@ -139,13 +139,15 @@
           "unknown_state_action": "Action when Lock State is Unknown",
           "transition_timeout": "State Transition Timeout (seconds)",
           "auto_lock_delay_fallback": "Auto-lock Fallback Delay (seconds)",
+          "connection_mode": "Connection Mode",
           "prevent_redundant_commands": "Prevent redundant lock/unlock commands",
           "always_consider_locked": "Self-latching door (always consider locked when closed)",
           "door_open_action": "Action when Door Opens"
         },
         "data_description": {
           "unknown_state_action": "After a BLE reconnect the lock state is unknown until the motor physically moves. 'Confirm Last' and 'Force Lock Twice' resolve state automatically on reconnect. 'Double on Action' waits and resolves only when you issue the next lock or unlock command. Note: When State Transition Timeout is set to 0, all strategies use a 60-second minimum echo timeout.",
-          "prevent_redundant_commands": "Skip sending lock/unlock commands when the lock is already in the requested state. Disable to force repeat commands (useful if lock state is out of sync).",
+          "connection_mode": "Persistent keeps the Bluetooth link open (renewed every 45 s), so manual operations show up immediately. On Demand connects only to send a command or for an hourly status refresh and closes the link after 30 s idle (like the stock Tuya gateway). It saves battery and adds ~1–3 s to each command, but manual operations done while no link is up are not reported by the lock, so lock/unlock commands are always sent. 'Double on Action' is recommended for Unknown State Strategy when using On Demand.",
+          "prevent_redundant_commands": "Skip sending lock/unlock commands when the lock is already in the requested state. Disable to force repeat commands (useful if lock state is out of sync). Note: On Demand connection mode always sends lock/unlock commands regardless of this setting.",
           "always_consider_locked": "For doors that latch shut automatically with no exterior handle. Shows Locked whenever the door is closed (or no door sensor is configured), shows Unlocked while the door is open, and keeps Unknown unchanged. Pressing Unlock always pulls the latch even when redundant commands are prevented.",
           "door_open_action": "Requires a Door Sensor. Automatically sends a BLE unlock command when the door opens while the lock reports Locked or Unknown (workaround for calibration edge cases or unknown state after reconnect). Delayed waits 10 seconds to avoid triggering on normal manual exits."
         },
@@ -159,6 +161,12 @@
         "confirm_last": "Confirm last known state (auto on reconnect)",
         "double_on_action": "Keep unknown — double-command on next action",
         "force_lock_twice": "Force lock twice (auto on reconnect)"
+      }
+    },
+    "connection_mode": {
+      "options": {
+        "persistent": "Persistent — always connected (fastest, uses more battery)",
+        "on_demand": "On demand — connect only when needed (battery saver)"
       }
     },
     "door_open_action": {
