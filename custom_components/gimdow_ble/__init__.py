@@ -27,11 +27,14 @@ from .const import (
     CONF_ADAPTER,
     CONF_ALWAYS_CONSIDER_LOCKED,
     CONF_AUTO_LOCK_DELAY_FALLBACK,
+    CONF_CONNECTION_MODE,
     CONF_DOOR_OPEN_ACTION,
     CONF_DOOR_SENSOR,
     CONF_PREVENT_REDUNDANT_COMMANDS,
+    CONNECTION_MODE_ON_DEMAND,
     DEFAULT_ALWAYS_CONSIDER_LOCKED,
     DEFAULT_AUTO_LOCK_DELAY_FALLBACK,
+    DEFAULT_CONNECTION_MODE,
     DEFAULT_DOOR_OPEN_ACTION,
     DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     CONF_UNKNOWN_STATE_ACTION,
@@ -103,10 +106,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
             hass, address, entry.options.get(CONF_ADAPTER)
         ),
     )
+    on_demand = (
+        entry.options.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE)
+        == CONNECTION_MODE_ON_DEMAND
+    )
+    device.set_on_demand(on_demand)
     await device.initialize()
     product_info = get_device_product_info(device)
 
-    coordinator = GimdowBLECoordinator(hass, device)
+    coordinator = GimdowBLECoordinator(
+        hass, device, on_demand=on_demand, config_entry=entry
+    )
 
     @callback
     def _async_update_ble(
@@ -119,6 +129,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
                 device.set_ble_device_and_advertisement_data(
                     service_info.device, service_info.advertisement
                 )
+                coordinator.async_handle_advertisement()
                 return
             for scanner_dev in bluetooth.async_scanner_devices_by_address(
                 hass, address.upper(), connectable=True
@@ -127,12 +138,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
                     device.set_ble_device_and_advertisement_data(
                         scanner_dev.ble_device, scanner_dev.advertisement
                     )
+                    coordinator.async_handle_advertisement()
                     return
             return
 
         device.set_ble_device_and_advertisement_data(
             service_info.device, service_info.advertisement
         )
+        coordinator.async_handle_advertisement()
 
     entry.async_on_unload(
         bluetooth.async_register_callback(
@@ -209,6 +222,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) -
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         data = entry.runtime_data
         data.coordinator.stop()
+        await data.coordinator.async_shutdown()
         await data.device.stop()
 
     return unload_ok

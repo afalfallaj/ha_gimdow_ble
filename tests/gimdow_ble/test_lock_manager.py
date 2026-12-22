@@ -61,6 +61,7 @@ def _make_manager(
     prevent_redundant_commands: bool = DEFAULT_PREVENT_REDUNDANT_COMMANDS,
     always_consider_locked: bool = DEFAULT_ALWAYS_CONSIDER_LOCKED,
     door_open_action: str = DEFAULT_DOOR_OPEN_ACTION,
+    on_demand: bool = False,
 ) -> tuple[GimdowBLELockManager, MagicMock, MagicMock]:
     """Return (manager, hass_mock, device_mock)."""
     device = MagicMock()
@@ -87,6 +88,7 @@ def _make_manager(
         prevent_redundant_commands=prevent_redundant_commands,
         always_consider_locked=always_consider_locked,
         door_open_action=door_open_action,
+        on_demand=on_demand,
     )
 
     mgr = GimdowBLELockManager(device, hass, config, MagicMock())
@@ -1576,4 +1578,71 @@ class TestDoorOpenAction:
             mgr3.cleanup()
             await asyncio.sleep(0.08)
         dev3.send_control_datapoint.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# TestOnDemandAlwaysSends
+# ---------------------------------------------------------------------------
+
+
+class TestOnDemandAlwaysSends:
+    """In on-demand mode, cached state may be stale: commands always send via
+    the safe redundant path (Locking/Unlocking, soft timeout, no attribution leak)."""
+
+    async def test_lock_sent_safely_even_when_shown_locked_and_prevent_true(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            transition_timeout=0.05,
+            prevent_redundant_commands=True,
+            on_demand=True,
+        )
+        mgr._attempt_timeout_recovery = MagicMock()
+        await mgr.lock()
+        device.send_control_datapoint.assert_awaited_once_with(46, True)
+        assert mgr.is_locking is True
+        assert mgr.pending_action_source is None
+        await asyncio.sleep(0.1)
+        assert mgr.is_locking is False
+        assert mgr.is_timeout_unknown is False
+        mgr._attempt_timeout_recovery.assert_not_called()
+
+    async def test_unlock_sent_safely_even_when_shown_unlocked_and_prevent_true(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=False,
+            transition_timeout=60,
+            prevent_redundant_commands=True,
+            on_demand=True,
+        )
+        await mgr.unlock()
+        device.send_control_datapoint.assert_awaited_once_with(6, True)
+        assert mgr.is_unlocking is True
+        assert mgr._transition_timeout_task is not None
+        assert mgr.pending_action_source is None
+        mgr.on_coordinator_update(False, state_dp_updated=True)
+        assert mgr.is_unlocking is False
+        assert mgr._transition_timeout_task is None
+
+    async def test_door_close_executes_pending_lock_in_on_demand_even_when_stale_locked(
+        self,
+    ) -> None:
+        mgr, _, device = _make_manager(
+            is_locked_return=True,
+            has_door_sensor=True,
+            transition_timeout=60,
+            prevent_redundant_commands=True,
+            on_demand=True,
+        )
+        mgr.on_door_changed(True)
+        mgr._pending.set(LockBlockedReason.DOOR_OPEN_PENDING)
+        mgr.on_door_changed(False)
+        await asyncio.sleep(0)
+        device.send_control_datapoint.assert_awaited_once_with(46, True)
+        assert not mgr.pending.active
+        assert mgr.is_locking is True
+        assert mgr._awaiting_fresh_state_echo is True
+        mgr.cleanup()
 
