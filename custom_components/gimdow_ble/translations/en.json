@@ -127,53 +127,76 @@
   "options": {
     "error": {
       "device_not_registered": "Device is not registered in Tuya cloud",
-      "door_sensor_required": "A Door Sensor must be selected to use Action when Door Opens.",
+      "door_sensor_required": "A door sensor must be selected when using Action when door opens.",
       "invalid_auth": "Invalid Tuya IoT credentials",
       "login_error": "Login error ({code}): {msg}"
     },
     "step": {
       "init": {
-        "data": {
-          "door_sensor": "Door Sensor (Optional)",
-          "adapter": "Bluetooth Adapter (Optional)",
-          "unknown_state_action": "Action when Lock State is Unknown",
-          "transition_timeout": "State Transition Timeout (seconds)",
-          "auto_lock_delay_fallback": "Auto-lock Fallback Delay (seconds)",
-          "connection_mode": "Connection Mode",
-          "prevent_redundant_commands": "Prevent redundant lock/unlock commands",
-          "always_consider_locked": "Self-latching door (always consider locked when closed)",
-          "door_open_action": "Action when Door Opens"
-        },
-        "data_description": {
-          "unknown_state_action": "After a BLE reconnect the lock state is unknown until the motor physically moves. 'Confirm Last' and 'Force Lock Twice' resolve state automatically on reconnect. 'Double on Action' waits and resolves only when you issue the next lock or unlock command. Note: When State Transition Timeout is set to 0, all strategies use a 60-second minimum echo timeout.",
-          "connection_mode": "Persistent keeps the Bluetooth link open (renewed every 45 s), so manual operations show up immediately. On Demand connects only to send a command or for an hourly status refresh and closes the link after 30 s idle (like the stock Tuya gateway). It saves battery and adds ~1–3 s to each command, but manual operations done while no link is up are not reported by the lock, so lock/unlock commands are always sent. 'Double on Action' is recommended for Unknown State Strategy when using On Demand.",
-          "prevent_redundant_commands": "Skip sending lock/unlock commands when the lock is already in the requested state. Disable to force repeat commands (useful if lock state is out of sync). Note: On Demand connection mode always sends lock/unlock commands regardless of this setting.",
-          "always_consider_locked": "For doors that latch shut automatically with no exterior handle. Shows Locked whenever the door is closed (or no door sensor is configured), shows Unlocked while the door is open, and keeps Unknown unchanged. Pressing Unlock always pulls the latch even when redundant commands are prevented.",
-          "door_open_action": "Requires a Door Sensor. Automatically sends a BLE unlock command when the door opens while the lock reports Locked or Unknown (workaround for calibration edge cases or unknown state after reconnect). Delayed waits 10 seconds to avoid triggering on normal manual exits."
-        },
-        "description": "Configure optional settings for the Gimdow Lock."
+        "description": "Configure connection, door behavior, and state recovery for your Gimdow lock.",
+        "sections": {
+          "connection": {
+            "name": "Connection",
+            "data": {
+              "connection_mode": "Connection mode",
+              "adapter": "Bluetooth adapter (optional)"
+            },
+            "data_description": {
+              "connection_mode": "Persistent keeps Bluetooth open for instant manual updates; On demand connects only for commands and hourly refreshes to save battery (adds ~1–3 s and always sends lock/unlock commands).",
+              "adapter": "Pin connections, discovery callbacks, and reconnects to a specific adapter or ESPHome proxy. Leave empty for automatic selection."
+            }
+          },
+          "door_behavior": {
+            "name": "Door & lock behavior",
+            "data": {
+              "door_sensor": "Door sensor (optional)",
+              "door_open_action": "Action when door opens",
+              "always_consider_locked": "Self-latching door (locked when closed)",
+              "prevent_redundant_commands": "Prevent redundant lock/unlock commands"
+            },
+            "data_description": {
+              "door_sensor": "Contact sensor used for open-door jam protection, virtual auto-lock, and door-open actions.",
+              "door_open_action": "Requires a door sensor. Automatically sends unlock when the door opens while Locked or Unknown; Delayed waits 10 s to avoid triggering on normal exits.",
+              "always_consider_locked": "For doors that latch automatically with no exterior handle. Shows Locked when closed (or without a door sensor), Unlocked when open, and keeps Unknown unchanged.",
+              "prevent_redundant_commands": "Skips commands when already in the target state. Ignored in On demand mode, which always dispatches lock/unlock safely."
+            }
+          },
+          "recovery_timing": {
+            "name": "State recovery & timing",
+            "data": {
+              "unknown_state_action": "Action when lock state is unknown",
+              "transition_timeout": "State transition timeout",
+              "auto_lock_delay_fallback": "Auto-lock fallback delay"
+            },
+            "data_description": {
+              "unknown_state_action": "How lock position is resolved after a reconnect or restart. Double on action is recommended for On demand mode; setting timeout to 0 still uses a 60 s minimum echo timeout.",
+              "transition_timeout": "Seconds to wait for motor confirmation before marking state Unknown. Set to 0 to disable normal transition timeouts.",
+              "auto_lock_delay_fallback": "Fallback delay used by virtual auto-lock until the Auto lock time entity value is loaded."
+            }
+          }
+        }
       }
     }
   },
   "selector": {
     "unknown_state_action": {
       "options": {
-        "confirm_last": "Confirm last known state (auto on reconnect)",
         "double_on_action": "Keep unknown — double-command on next action",
-        "force_lock_twice": "Force lock twice (auto on reconnect)"
+        "confirm_last": "Confirm last known state on reconnect",
+        "force_lock_twice": "Force lock twice on reconnect"
       }
     },
     "connection_mode": {
       "options": {
-        "persistent": "Persistent — always connected (fastest, uses more battery)",
-        "on_demand": "On demand — connect only when needed (battery saver)"
+        "persistent": "Persistent — always connected",
+        "on_demand": "On demand — connect when needed (battery saver)"
       }
     },
     "door_open_action": {
       "options": {
-        "none": "Do nothing (default)",
-        "unlock_delayed": "Unlock after 10 s delay (when locked or unknown)",
-        "unlock_immediate": "Unlock immediately (when locked or unknown)"
+        "none": "Do nothing",
+        "unlock_delayed": "Unlock after 10 s delay",
+        "unlock_immediate": "Unlock immediately"
       }
     }
   }

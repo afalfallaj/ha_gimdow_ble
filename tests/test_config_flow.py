@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from custom_components.gimdow_ble.const import (
+    CONF_ADAPTER,
     CONF_ALWAYS_CONSIDER_LOCKED,
     CONF_AUTO_LOCK_DELAY_FALLBACK,
     CONF_CONNECTION_MODE,
@@ -90,9 +91,15 @@ def _load_config_flow_module():
     sel_mod.NumberSelectorConfig = lambda **kw: kw
     sel_mod.NumberSelectorMode = SimpleNamespace(BOX="box")
 
+    class _Section:
+        def __init__(self, schema, options=None):
+            self.schema = schema
+            self.options = options or {}
+
     def_mod = ModuleType("homeassistant.data_entry_flow")
     def_mod.FlowHandler = object
     def_mod.FlowResult = dict
+    def_mod.section = lambda schema, options=None: _Section(schema, options)
 
     bt_mod = ModuleType("homeassistant.components.bluetooth")
     bt_mod.BluetoothServiceInfoBleak = MagicMock
@@ -120,8 +127,24 @@ def _load_config_flow_module():
             sys.modules["custom_components.gimdow_ble.config_flow"] = saved_cf
 
 
+def _unwrap_sections(data_schema):
+    """Return ordered (section_names, per_section_fields, flat_fields) from schema."""
+    section_names = []
+    per_section = {}
+    flat = {}
+    for key, val in data_schema.schema.items():
+        name = key.schema
+        section_names.append(name)
+        fields = {}
+        for fkey, fval in val.schema.schema.items():
+            fields[fkey.schema] = (fkey, fval)
+            flat[fkey.schema] = (fkey, fval)
+        per_section[name] = fields
+    return section_names, per_section, flat
+
+
 class TestOptionsFlow:
-    async def test_init_shows_form_with_defaults(self) -> None:
+    async def test_init_shows_grouped_sections_in_consistent_order(self) -> None:
         cf = _load_config_flow_module()
         flow = cf.GimdowBLEOptionsFlow()
         flow.hass = MagicMock()
@@ -131,16 +154,44 @@ class TestOptionsFlow:
 
         assert res["type"] == "form"
         assert res["errors"] == {}
-        schema_keys = {k.schema: k for k in res["data_schema"].schema}
-        assert schema_keys[CONF_PREVENT_REDUNDANT_COMMANDS].default is True
-        assert schema_keys[CONF_ALWAYS_CONSIDER_LOCKED].default is False
-        assert schema_keys[CONF_CONNECTION_MODE].default == CONNECTION_MODE_PERSISTENT
-        assert (
-            schema_keys[CONF_DOOR_OPEN_ACTION].description["suggested_value"]
-            == DOOR_OPEN_ACTION_NONE
-        )
+        section_names, per_section, flat = _unwrap_sections(res["data_schema"])
+        assert section_names == ["connection", "door_behavior", "recovery_timing"]
+        assert list(per_section["connection"].keys()) == [
+            CONF_CONNECTION_MODE,
+            CONF_ADAPTER,
+        ]
+        assert list(per_section["door_behavior"].keys()) == [
+            CONF_DOOR_SENSOR,
+            CONF_DOOR_OPEN_ACTION,
+            CONF_ALWAYS_CONSIDER_LOCKED,
+            CONF_PREVENT_REDUNDANT_COMMANDS,
+        ]
+        assert list(per_section["recovery_timing"].keys()) == [
+            CONF_UNKNOWN_STATE_ACTION,
+            CONF_TRANSITION_TIMEOUT,
+            CONF_AUTO_LOCK_DELAY_FALLBACK,
+        ]
 
-    async def test_saves_valid_options_and_applies_missing_defaults(self) -> None:
+        # All sections expanded by default
+        for sec_val in res["data_schema"].schema.values():
+            assert sec_val.options == {"collapsed": False}
+
+        # Defaults & selector consistency
+        assert flat[CONF_CONNECTION_MODE][0].default == CONNECTION_MODE_PERSISTENT
+        assert flat[CONF_DOOR_OPEN_ACTION][0].default == DOOR_OPEN_ACTION_NONE
+        assert flat[CONF_PREVENT_REDUNDANT_COMMANDS][0].default is True
+        assert flat[CONF_ALWAYS_CONSIDER_LOCKED][0].default is False
+        assert flat[CONF_UNKNOWN_STATE_ACTION][0].default == DEFAULT_UNKNOWN_STATE_ACTION
+        assert flat[CONF_TRANSITION_TIMEOUT][1][1]["unit_of_measurement"] == "s"
+        assert flat[CONF_AUTO_LOCK_DELAY_FALLBACK][1][1]["unit_of_measurement"] == "s"
+
+        # Optional fields keep suggested_value description
+        assert "suggested_value" in flat[CONF_ADAPTER][0].description
+        assert "suggested_value" in flat[CONF_DOOR_SENSOR][0].description
+
+    async def test_flattens_sectioned_submission_and_applies_missing_defaults(
+        self,
+    ) -> None:
         cf = _load_config_flow_module()
         flow = cf.GimdowBLEOptionsFlow()
         flow.hass = MagicMock()
@@ -148,16 +199,24 @@ class TestOptionsFlow:
 
         res = await flow.async_step_init(
             {
-                CONF_DOOR_SENSOR: "binary_sensor.front_door",
-                CONF_CONNECTION_MODE: CONNECTION_MODE_ON_DEMAND,
-                CONF_PREVENT_REDUNDANT_COMMANDS: False,
-                CONF_ALWAYS_CONSIDER_LOCKED: True,
-                CONF_DOOR_OPEN_ACTION: DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+                "connection": {
+                    CONF_CONNECTION_MODE: CONNECTION_MODE_ON_DEMAND,
+                },
+                "door_behavior": {
+                    CONF_DOOR_SENSOR: "binary_sensor.front_door",
+                    CONF_PREVENT_REDUNDANT_COMMANDS: False,
+                    CONF_ALWAYS_CONSIDER_LOCKED: True,
+                    CONF_DOOR_OPEN_ACTION: DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+                },
+                "recovery_timing": {},
             }
         )
 
         assert res["type"] == "create_entry"
         data = res["data"]
+        assert "connection" not in data
+        assert "door_behavior" not in data
+        assert "recovery_timing" not in data
         assert data[CONF_DOOR_SENSOR] == "binary_sensor.front_door"
         assert data[CONF_CONNECTION_MODE] == CONNECTION_MODE_ON_DEMAND
         assert data[CONF_PREVENT_REDUNDANT_COMMANDS] is False
@@ -191,14 +250,16 @@ class TestOptionsFlow:
 
         res = await flow.async_step_init(
             {
-                CONF_DOOR_SENSOR: None,
-                CONF_DOOR_OPEN_ACTION: DOOR_OPEN_ACTION_UNLOCK_DELAYED,
-                CONF_ALWAYS_CONSIDER_LOCKED: True,
+                "door_behavior": {
+                    CONF_DOOR_SENSOR: None,
+                    CONF_DOOR_OPEN_ACTION: DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+                    CONF_ALWAYS_CONSIDER_LOCKED: True,
+                }
             }
         )
 
         assert res["type"] == "form"
         assert res["errors"] == {CONF_DOOR_OPEN_ACTION: "door_sensor_required"}
         # User's other selections are preserved in the re-rendered schema
-        schema_keys = {k.schema: k for k in res["data_schema"].schema}
-        assert schema_keys[CONF_ALWAYS_CONSIDER_LOCKED].default is True
+        _, _, flat = _unwrap_sections(res["data_schema"])
+        assert flat[CONF_ALWAYS_CONSIDER_LOCKED][0].default is True

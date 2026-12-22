@@ -142,35 +142,80 @@ Use this if you already have your UUID, local key, and device ID.
 
 ## Configuration
 
-After setup, go to **Settings → Devices & Services → Gimdow A1 Pro Max BLE → Configure** to adjust the following options.
+After setup, go to **Settings → Devices & Services → Gimdow A1 Pro Max BLE → Configure** to adjust options. Settings are grouped into three sections matching the Home Assistant UI:
 
 ### Configuration Summary
 
-| Option | Default | Requires Door Sensor | Summary |
-|--------|---------|----------------------|---------|
-| **Bluetooth Adapter** | Unset (auto) | No | Pin setup, BLE callbacks, and reconnects to a specific adapter or ESPHome Bluetooth proxy. |
-| **Door Sensor** | Unset | — | `binary_sensor` contact entity used for jam protection, virtual auto-lock, self-latching display, and door-open actions. |
-| **Action when Lock State is Unknown** | Keep unknown (`double_on_action`) | No | How lock state is resolved after a BLE reconnect or restart. |
-| **State Transition Timeout** | `60` s (`0–300` s) | No | Maximum wait for lock/unlock DP47 echo before marking state `Unknown` (`0` disables; unknown-state strategies still enforce a `60` s minimum echo timeout). |
-| **Auto-lock Fallback Delay** | `30` s (`5–300` s) | No | Delay used by virtual auto-lock until the **Auto lock time** entity value has been loaded from device/restore state. |
-| **Prevent redundant lock/unlock commands** | Enabled | No | Skips dispatching lock/unlock when already in the target state; disable to allow repeat commands safely. |
-| **Self-latching door (always consider locked when closed)** | Disabled | No *(recommended)* | Displays `Locked` whenever closed (or no door sensor is configured), `Unlocked` when open, keeps `Unknown` unchanged, and always lets Unlock pull the latch. |
-| **Action when Door Opens** | Do nothing (`none`) | **Yes** | Sends a BLE unlock immediately or after a `10` s delay when the door opens while the lock reports `Locked` or `Unknown`. |
+| Section | Option | Default | Requires Door Sensor | Summary |
+|---------|--------|---------|----------------------|---------|
+| **Connection** | **Connection mode** | Persistent | No | Keep Bluetooth open for instant manual updates, or use **On demand** to save battery. |
+| **Connection** | **Bluetooth adapter** | Unset (auto) | No | Pin connections, discovery callbacks, and reconnects to a specific adapter or ESPHome proxy. |
+| **Door & lock behavior** | **Door sensor** | Unset | — | `binary_sensor` contact entity used for open-door jam protection, virtual auto-lock, and door-open actions. |
+| **Door & lock behavior** | **Action when door opens** | Do nothing (`none`) | **Yes** | Sends unlock immediately or after a `10` s delay when the door opens while `Locked` or `Unknown`. |
+| **Door & lock behavior** | **Self-latching door** | Disabled | No *(recommended)* | Displays `Locked` when closed (or without a door sensor), `Unlocked` when open, and keeps `Unknown` unchanged. |
+| **Door & lock behavior** | **Prevent redundant lock/unlock commands** | Enabled | No | Skips commands when already in the target state; ignored in **On demand** mode. |
+| **State recovery & timing** | **Action when lock state is unknown** | Keep unknown (`double_on_action`) | No | How lock position is resolved after a reconnect or restart. |
+| **State recovery & timing** | **State transition timeout** | `60` s (`0–300` s) | No | Seconds to wait for motor confirmation before marking state `Unknown` (`0` disables normal timeouts; unknown-state strategies keep a `60` s minimum). |
+| **State recovery & timing** | **Auto-lock fallback delay** | `30` s (`5–300` s) | No | Fallback delay used by virtual auto-lock until the **Auto lock time** entity value is loaded. |
 
-### Door Sensor
+---
+
+### 1. Connection
+
+#### Connection Mode
+
+How the integration uses the Bluetooth link to the lock.
+
+| Mode | Behavior | Trade-off |
+|------|----------|-----------|
+| **Persistent** *(default)* | Keeps the link open, renewing the lock's 60 s session every 45 s, and reconnects after any drop. | Manual operations (key, knob, keypad) show up in HA immediately. The lock's radio stays active all the time, which uses more battery. |
+| **On demand** | Connects only to send a command or for an hourly status refresh (battery, etc.), then closes the link after 30 s without traffic. Availability follows the lock's Bluetooth adverts instead of the link. | Saves battery. Each command takes ~1–3 s longer (connect + handshake first). Manual operations done while no link is up are never reported by the lock (not in adverts and not on the next connection), so lock/unlock commands are always sent even when the lock already appears to be in the target state (using a soft timeout so no-op echoes never trigger `Unknown`). |
+
+Notes for **On demand** mode:
+- **Double on Action** *(default)* is recommended as the Unknown State Strategy when using On demand mode.
+- When a **Bluetooth adapter** is pinned, Home Assistant's underlying `async_track_unavailable` advert tracking is still global across scanners (if another scanner still hears the lock while the pinned adapter cannot, the lock can stay `available`).
+
+#### Bluetooth Adapter
+
+Select a specific Bluetooth adapter or ESPHome Bluetooth proxy to pin to this device. When configured, initial setup, live advertisement callbacks, and `bleak-retry-connector` reconnects stay restricted to the chosen scanner even if another adapter sees a stronger signal.
+
+---
+
+### 2. Door & Lock Behavior
+
+#### Door Sensor
 
 Attach or change the optional `binary_sensor` that represents the door contact. When set:
 
 - The lock will refuse to bolt while the door is open (Jammed state).
 - A pending lock intent is fulfilled automatically when the door closes.
 
-### Bluetooth Adapter
+#### Action When Door Opens
 
-Select a specific Bluetooth adapter or ESPHome Bluetooth proxy to pin to this device. When configured, initial setup, live advertisement callbacks, and `bleak-retry-connector` reconnects stay restricted to the chosen scanner even if another adapter sees a stronger signal.
+Default: **Do nothing** (requires a **Door sensor**). Automatically sends a BLE unlock command when the door opens while the lock reports **Locked** or **Unknown** — useful as a workaround for calibration edge cases or unknown state after reconnect:
 
-### Virtual Auto-Lock
+- **Do nothing**: No automatic unlock on door open.
+- **Unlock after 10 s delay**: Waits `10` seconds after the door opens while `Locked` or `Unknown` before sending unlock, automatically cancelling if the door closes or a manual-exit DP47 echo arrives first.
+- **Unlock immediately**: Sends the BLE unlock command as soon as the door opens while `Locked` or `Unknown`.
 
-Automatically re-locks the door after a configurable delay following an unlock. **A door sensor must be configured** (Options → Door Sensor) for the auto-lock timer to function. Without a door sensor, the countdown will not start and a warning will appear in the HA notification panel.
+#### Self-Latching Door (Locked When Closed)
+
+Disabled by default. Designed for doors with a self-latching lock and no exterior handle:
+
+- Reports **Locked** whenever the door is closed (or when no Door sensor is configured).
+- Reports **Unlocked** while the door is open.
+- Leaves **Unknown** unchanged until a live state is known.
+- Ensures pressing **Unlock** always pulls the latch even when **Prevent redundant lock/unlock commands** is enabled, and clears the `Unlocking` transition immediately if the door opens.
+
+#### Prevent Redundant Lock/Unlock Commands
+
+Enabled by default. Skips sending a lock or unlock command when Home Assistant already believes the lock is in the requested state. *(On demand connection mode always sends lock/unlock commands regardless of this setting.)*
+
+Disable this option if the lock position occasionally goes out of sync and you want repeat **Lock** / **Unlock** button presses to dispatch to the motor anyway. Repeat commands display `Locking` / `Unlocking` feedback while awaiting a fresh DP47 echo and use a soft timeout that returns cleanly without forcing `Unknown` or leaking attribution.
+
+#### Virtual Auto-Lock
+
+Automatically re-locks the door after a configurable delay following an unlock. **A door sensor must be configured** (Options → Door & lock behavior → Door sensor) for the auto-lock timer to function. Without a door sensor, the countdown will not start and a warning will appear in the HA notification panel.
 
 | Door Sensor | Scenario | Behaviour |
 |-------------|----------|-----------|
@@ -180,9 +225,13 @@ Automatically re-locks the door after a configurable delay following an unlock. 
 | Enabled | Manually locked while open | Lock enters **Jammed** state. Re-locks instantly when the door closes. |
 | Enabled | Lock state Unknown | Countdown still runs (Unknown is never a reason to skip it). When it expires, the lock acts per the [Unknown State Strategy](#unknown-state-strategy). |
 
-The auto-lock delay is set via the **Auto lock time** number entity (`1–1800` s). If that value is not yet available at startup, **Auto-lock Fallback Delay** (`5–300` s, default `30` s) is used.
+The auto-lock delay is set via the **Auto lock time** number entity (`1–1800` s). If that value is not yet available at startup, **Auto-lock fallback delay** (`5–300` s, default `30` s) is used.
 
-### Unknown State Strategy
+---
+
+### 3. State Recovery & Timing
+
+#### Unknown State Strategy
 
 Determines how the integration recovers lock position after a BLE reconnect or restart, before the device reports its current state.
 
@@ -194,8 +243,8 @@ Determines how the integration recovers lock position after a BLE reconnect or r
 
 | Strategy | Trigger | Behaviour |
 |----------|---------|-----------|
-| **Confirm Last** | Every BLE reconnect | Re-sends the last known state (locked or unlocked) twice, then waits for a single device acknowledgement. Worst-case ~22 s. If no prior state is recorded, stays Unknown until the device reports. |
 | **Double on Action** *(default)* | When a lock/unlock command is issued (or the auto-lock timer expires) while state is Unknown | Sends the requested command twice with a single echo wait. Use when you prefer not to touch the lock automatically on reconnect. |
+| **Confirm Last** | Every BLE reconnect | Re-sends the last known state (locked or unlocked) twice, then waits for a single device acknowledgement. Worst-case ~22 s. If no prior state is recorded, stays Unknown until the device reports. |
 | **Force Lock Twice** | Every BLE reconnect | Sends the lock command twice unconditionally, then waits for echo. Use only when the lock is never in a position where extending the bolt is unsafe. |
 
 > **Confirm Last** and **Force Lock Twice** fire automatically on every reconnect.
@@ -203,45 +252,13 @@ Determines how the integration recovers lock position after a BLE reconnect or r
 > or when the [Virtual Auto-Lock](#virtual-auto-lock) timer expires while state is Unknown.
 > With the other two strategies an auto-lock that expires while state is Unknown sends nothing extra; their reconnect logic owns the resolution.
 
-### State Transition Timeout
+#### State Transition Timeout
 
 Maximum time (seconds) the integration waits for a lock or unlock transition to be confirmed by the device before falling back to an Unknown state. Range: **0–300 s** (default: **60 s**). Set to **0** to disable normal transition timeouts (unknown-state recovery strategies still enforce a 60-second minimum echo timeout).
 
-### Connection Mode
+#### Auto-Lock Fallback Delay
 
-How the integration uses the Bluetooth link to the lock.
-
-| Mode | Behavior | Trade-off |
-|------|----------|-----------|
-| **Persistent** *(default)* | Keeps the link open, renewing the lock's 60 s session every 45 s, and reconnects after any drop. | Manual operations (key, knob, keypad) show up in HA immediately. The lock's radio stays active all the time, which uses more battery. |
-| **On Demand** | Connects only to send a command or for an hourly status refresh (battery, etc.), then closes the link after 30 s without traffic. Availability follows the lock's Bluetooth adverts instead of the link. | Saves battery. Each command takes ~1–3 s longer (connect + handshake first). Manual operations done while no link is up are never reported by the lock (not in adverts and not on the next connection), so lock/unlock commands are always sent even when the lock already appears to be in the target state (using a soft timeout so no-op echoes never trigger `Unknown`). |
-
-Notes for **On Demand** mode:
-- **Double on Action** *(default)* is recommended as the Unknown State Strategy when using On Demand mode.
-- When a **Bluetooth Adapter** is pinned, Home Assistant's underlying `async_track_unavailable` advert tracking is still global across scanners (if another scanner still hears the lock while the pinned adapter cannot, the lock can stay `available`).
-
-### Prevent Redundant Lock/Unlock Commands
-
-Enabled by default. Skips sending a lock or unlock command when Home Assistant already believes the lock is in the requested state. *(On Demand connection mode always sends lock/unlock commands regardless of this setting.)*
-
-Disable this option if the lock position occasionally goes out of sync and you want repeat **Lock** / **Unlock** button presses to dispatch to the motor anyway. Repeat commands display `Locking` / `Unlocking` feedback while awaiting a fresh DP47 echo and use a soft timeout that returns cleanly without forcing `Unknown` or leaking attribution.
-
-### Self-Latching Door (Always Consider Locked When Closed)
-
-Disabled by default. Designed for doors with a self-latching lock and no exterior handle:
-
-- Reports **Locked** whenever the door is closed (or when no Door Sensor is configured).
-- Reports **Unlocked** while the door is open.
-- Leaves **Unknown** unchanged until a live state is known.
-- Ensures pressing **Unlock** always pulls the latch even when **Prevent redundant lock/unlock commands** is enabled, and clears the `Unlocking` transition immediately if the door opens.
-
-### Action When Door Opens
-
-Default: **Do nothing** (requires a **Door Sensor**). Automatically sends a BLE unlock command when the door opens while the lock reports **Locked** or **Unknown** — useful as a workaround for calibration edge cases or unknown state after reconnect:
-
-- **Do nothing (default)**: No automatic unlock on door open.
-- **Unlock after 10 s delay**: Waits `10` seconds after the door opens while `Locked` or `Unknown` before sending unlock, automatically cancelling if the door closes or a manual-exit DP47 echo arrives first.
-- **Unlock immediately**: Sends the BLE unlock command as soon as the door opens while `Locked` or `Unknown`.
+Fallback delay (seconds) used by virtual auto-lock until the **Auto lock time** entity value has been loaded from device or restore state. Range: **5–300 s** (default: **30 s**).
 
 ---
 

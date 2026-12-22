@@ -36,7 +36,7 @@ from homeassistant.helpers.selector import (
     NumberSelectorMode,
 )
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowHandler, FlowResult
+from homeassistant.data_entry_flow import FlowHandler, FlowResult, section
 
 from .gimdow_ble import SERVICE_UUID
 
@@ -182,138 +182,163 @@ def _show_login_form(
     )
 
 
+SECTION_CONNECTION = "connection"
+SECTION_DOOR_BEHAVIOR = "door_behavior"
+SECTION_RECOVERY_TIMING = "recovery_timing"
+_OPTION_SECTIONS = (
+    SECTION_CONNECTION,
+    SECTION_DOOR_BEHAVIOR,
+    SECTION_RECOVERY_TIMING,
+)
+
+
+def _flatten_section_input(user_input: dict[str, Any]) -> dict[str, Any]:
+    """Flatten section dicts from Options flow submission into a flat dict."""
+    flat: dict[str, Any] = {}
+    for key, value in user_input.items():
+        if key in _OPTION_SECTIONS and isinstance(value, dict):
+            flat.update(value)
+        else:
+            flat[key] = value
+    return flat
+
+
 def _get_options_schema(hass, defaults: dict | None = None) -> vol.Schema:
-    """Return the options schema with optional defaults."""
+    """Return the options schema grouped into consistent, expanded sections."""
     defaults = defaults or {}
-    schema = {}
 
-    adapters = list(
-        set(
-            [
-                service_info.source
-                for service_info in async_discovered_service_info(hass)
-            ]
-        )
+    adapters = sorted(
+        {
+            service_info.source
+            for service_info in async_discovered_service_info(hass)
+        }
     )
 
-    schema[
-        vol.Optional(
-            CONF_ADAPTER, description={"suggested_value": defaults.get(CONF_ADAPTER)}
-        )
-    ] = SelectSelector(
-        SelectSelectorConfig(
-            options=adapters,
-            mode=SelectSelectorMode.DROPDOWN,
-            custom_value=False,
-        )
-    )
-
-    schema[
-        vol.Optional(
-            CONF_DOOR_SENSOR,
-            description={"suggested_value": defaults.get(CONF_DOOR_SENSOR)},
-        )
-    ] = EntitySelector(EntitySelectorConfig(domain="binary_sensor"))
-
-    schema[
-        vol.Optional(
-            CONF_UNKNOWN_STATE_ACTION,
-            description={
-                "suggested_value": defaults.get(
-                    CONF_UNKNOWN_STATE_ACTION, DEFAULT_UNKNOWN_STATE_ACTION
+    connection_schema = vol.Schema(
+        {
+            vol.Required(
+                CONF_CONNECTION_MODE,
+                default=defaults.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[CONNECTION_MODE_PERSISTENT, CONNECTION_MODE_ON_DEMAND],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    custom_value=False,
+                    translation_key=CONF_CONNECTION_MODE,
                 )
-            },
-        )
-    ] = SelectSelector(
-        SelectSelectorConfig(
-            options=[
-                UNKNOWN_STATE_ACTION_CONFIRM_LAST,
-                UNKNOWN_STATE_ACTION_DOUBLE_ON_ACTION,
-                UNKNOWN_STATE_ACTION_FORCE_LOCK_TWICE,
-            ],
-            mode=SelectSelectorMode.DROPDOWN,
-            custom_value=False,
-            translation_key=CONF_UNKNOWN_STATE_ACTION,
-        )
-    )
-
-    schema[
-        vol.Optional(
-            CONF_TRANSITION_TIMEOUT,
-            default=defaults.get(CONF_TRANSITION_TIMEOUT, 60),
-        )
-    ] = NumberSelector(
-        NumberSelectorConfig(min=0, max=300, step=1, mode=NumberSelectorMode.BOX)
-    )
-
-    schema[
-        vol.Optional(
-            CONF_AUTO_LOCK_DELAY_FALLBACK,
-            default=defaults.get(
-                CONF_AUTO_LOCK_DELAY_FALLBACK, DEFAULT_AUTO_LOCK_DELAY_FALLBACK
             ),
-        )
-    ] = NumberSelector(
-        NumberSelectorConfig(min=5, max=300, step=1, mode=NumberSelectorMode.BOX)
-    )
-
-    schema[
-        vol.Optional(
-            CONF_CONNECTION_MODE,
-            default=defaults.get(CONF_CONNECTION_MODE, DEFAULT_CONNECTION_MODE),
-        )
-    ] = SelectSelector(
-        SelectSelectorConfig(
-            options=[CONNECTION_MODE_PERSISTENT, CONNECTION_MODE_ON_DEMAND],
-            mode=SelectSelectorMode.DROPDOWN,
-            custom_value=False,
-            translation_key=CONF_CONNECTION_MODE,
-        )
-    )
-
-    schema[
-        vol.Optional(
-            CONF_PREVENT_REDUNDANT_COMMANDS,
-            default=defaults.get(
-                CONF_PREVENT_REDUNDANT_COMMANDS,
-                DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+            vol.Optional(
+                CONF_ADAPTER,
+                description={"suggested_value": defaults.get(CONF_ADAPTER)},
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=adapters,
+                    mode=SelectSelectorMode.DROPDOWN,
+                    custom_value=False,
+                )
             ),
-        )
-    ] = BooleanSelector()
+        }
+    )
 
-    schema[
-        vol.Optional(
-            CONF_ALWAYS_CONSIDER_LOCKED,
-            default=defaults.get(
+    door_behavior_schema = vol.Schema(
+        {
+            vol.Optional(
+                CONF_DOOR_SENSOR,
+                description={"suggested_value": defaults.get(CONF_DOOR_SENSOR)},
+            ): EntitySelector(EntitySelectorConfig(domain="binary_sensor")),
+            vol.Required(
+                CONF_DOOR_OPEN_ACTION,
+                default=defaults.get(CONF_DOOR_OPEN_ACTION, DEFAULT_DOOR_OPEN_ACTION),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        DOOR_OPEN_ACTION_NONE,
+                        DOOR_OPEN_ACTION_UNLOCK_DELAYED,
+                        DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    custom_value=False,
+                    translation_key=CONF_DOOR_OPEN_ACTION,
+                )
+            ),
+            vol.Required(
                 CONF_ALWAYS_CONSIDER_LOCKED,
-                DEFAULT_ALWAYS_CONSIDER_LOCKED,
-            ),
-        )
-    ] = BooleanSelector()
-
-    schema[
-        vol.Optional(
-            CONF_DOOR_OPEN_ACTION,
-            description={
-                "suggested_value": defaults.get(
-                    CONF_DOOR_OPEN_ACTION, DEFAULT_DOOR_OPEN_ACTION
-                )
-            },
-        )
-    ] = SelectSelector(
-        SelectSelectorConfig(
-            options=[
-                DOOR_OPEN_ACTION_NONE,
-                DOOR_OPEN_ACTION_UNLOCK_DELAYED,
-                DOOR_OPEN_ACTION_UNLOCK_IMMEDIATE,
-            ],
-            mode=SelectSelectorMode.DROPDOWN,
-            custom_value=False,
-            translation_key=CONF_DOOR_OPEN_ACTION,
-        )
+                default=defaults.get(
+                    CONF_ALWAYS_CONSIDER_LOCKED,
+                    DEFAULT_ALWAYS_CONSIDER_LOCKED,
+                ),
+            ): BooleanSelector(),
+            vol.Required(
+                CONF_PREVENT_REDUNDANT_COMMANDS,
+                default=defaults.get(
+                    CONF_PREVENT_REDUNDANT_COMMANDS,
+                    DEFAULT_PREVENT_REDUNDANT_COMMANDS,
+                ),
+            ): BooleanSelector(),
+        }
     )
 
-    return vol.Schema(schema)
+    recovery_timing_schema = vol.Schema(
+        {
+            vol.Required(
+                CONF_UNKNOWN_STATE_ACTION,
+                default=defaults.get(
+                    CONF_UNKNOWN_STATE_ACTION, DEFAULT_UNKNOWN_STATE_ACTION
+                ),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[
+                        UNKNOWN_STATE_ACTION_DOUBLE_ON_ACTION,
+                        UNKNOWN_STATE_ACTION_CONFIRM_LAST,
+                        UNKNOWN_STATE_ACTION_FORCE_LOCK_TWICE,
+                    ],
+                    mode=SelectSelectorMode.DROPDOWN,
+                    custom_value=False,
+                    translation_key=CONF_UNKNOWN_STATE_ACTION,
+                )
+            ),
+            vol.Required(
+                CONF_TRANSITION_TIMEOUT,
+                default=defaults.get(CONF_TRANSITION_TIMEOUT, 60),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=0,
+                    max=300,
+                    step=1,
+                    unit_of_measurement="s",
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_AUTO_LOCK_DELAY_FALLBACK,
+                default=defaults.get(
+                    CONF_AUTO_LOCK_DELAY_FALLBACK, DEFAULT_AUTO_LOCK_DELAY_FALLBACK
+                ),
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=5,
+                    max=300,
+                    step=1,
+                    unit_of_measurement="s",
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+        }
+    )
+
+    return vol.Schema(
+        {
+            vol.Required(SECTION_CONNECTION): section(
+                connection_schema, {"collapsed": False}
+            ),
+            vol.Required(SECTION_DOOR_BEHAVIOR): section(
+                door_behavior_schema, {"collapsed": False}
+            ),
+            vol.Required(SECTION_RECOVERY_TIMING): section(
+                recovery_timing_schema, {"collapsed": False}
+            ),
+        }
+    )
 
 
 class GimdowBLEOptionsFlow(OptionsFlowWithReload):
@@ -325,42 +350,43 @@ class GimdowBLEOptionsFlow(OptionsFlowWithReload):
         """Manage the options."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            if CONF_DOOR_SENSOR not in user_input:
-                user_input[CONF_DOOR_SENSOR] = None
-            if CONF_ADAPTER not in user_input:
-                user_input[CONF_ADAPTER] = None
-            if CONF_UNKNOWN_STATE_ACTION not in user_input:
-                user_input[CONF_UNKNOWN_STATE_ACTION] = DEFAULT_UNKNOWN_STATE_ACTION
-            if CONF_TRANSITION_TIMEOUT not in user_input:
-                user_input[CONF_TRANSITION_TIMEOUT] = 60
-            if CONF_AUTO_LOCK_DELAY_FALLBACK not in user_input:
-                user_input[CONF_AUTO_LOCK_DELAY_FALLBACK] = (
+            flat_input = _flatten_section_input(user_input)
+            if CONF_DOOR_SENSOR not in flat_input:
+                flat_input[CONF_DOOR_SENSOR] = None
+            if CONF_ADAPTER not in flat_input:
+                flat_input[CONF_ADAPTER] = None
+            if CONF_UNKNOWN_STATE_ACTION not in flat_input:
+                flat_input[CONF_UNKNOWN_STATE_ACTION] = DEFAULT_UNKNOWN_STATE_ACTION
+            if CONF_TRANSITION_TIMEOUT not in flat_input:
+                flat_input[CONF_TRANSITION_TIMEOUT] = 60
+            if CONF_AUTO_LOCK_DELAY_FALLBACK not in flat_input:
+                flat_input[CONF_AUTO_LOCK_DELAY_FALLBACK] = (
                     DEFAULT_AUTO_LOCK_DELAY_FALLBACK
                 )
-            if CONF_CONNECTION_MODE not in user_input:
-                user_input[CONF_CONNECTION_MODE] = DEFAULT_CONNECTION_MODE
-            if CONF_PREVENT_REDUNDANT_COMMANDS not in user_input:
-                user_input[CONF_PREVENT_REDUNDANT_COMMANDS] = (
+            if CONF_CONNECTION_MODE not in flat_input:
+                flat_input[CONF_CONNECTION_MODE] = DEFAULT_CONNECTION_MODE
+            if CONF_PREVENT_REDUNDANT_COMMANDS not in flat_input:
+                flat_input[CONF_PREVENT_REDUNDANT_COMMANDS] = (
                     DEFAULT_PREVENT_REDUNDANT_COMMANDS
                 )
-            if CONF_ALWAYS_CONSIDER_LOCKED not in user_input:
-                user_input[CONF_ALWAYS_CONSIDER_LOCKED] = (
+            if CONF_ALWAYS_CONSIDER_LOCKED not in flat_input:
+                flat_input[CONF_ALWAYS_CONSIDER_LOCKED] = (
                     DEFAULT_ALWAYS_CONSIDER_LOCKED
                 )
-            if CONF_DOOR_OPEN_ACTION not in user_input:
-                user_input[CONF_DOOR_OPEN_ACTION] = DEFAULT_DOOR_OPEN_ACTION
+            if CONF_DOOR_OPEN_ACTION not in flat_input:
+                flat_input[CONF_DOOR_OPEN_ACTION] = DEFAULT_DOOR_OPEN_ACTION
 
-            if user_input[CONF_DOOR_OPEN_ACTION] != DOOR_OPEN_ACTION_NONE and not (
-                user_input.get(CONF_DOOR_SENSOR)
+            if flat_input[CONF_DOOR_OPEN_ACTION] != DOOR_OPEN_ACTION_NONE and not (
+                flat_input.get(CONF_DOOR_SENSOR)
             ):
                 errors[CONF_DOOR_OPEN_ACTION] = "door_sensor_required"
                 return self.async_show_form(
                     step_id="init",
-                    data_schema=_get_options_schema(self.hass, user_input),
+                    data_schema=_get_options_schema(self.hass, flat_input),
                     errors=errors,
                 )
 
-            options = {**self.config_entry.options, **user_input}
+            options = {**self.config_entry.options, **flat_input}
             return self.async_create_entry(title="", data=options)
 
         return self.async_show_form(
