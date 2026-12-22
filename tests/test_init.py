@@ -335,7 +335,11 @@ class TestAsyncSetupEntryAdapterPinning:
             patch.object(
                 bluetooth,
                 "async_scanner_devices_by_address",
-                return_value=[other_dev, pinned_dev],
+                side_effect=[
+                    [other_dev, pinned_dev],  # setup lookup
+                    [other_dev],  # non-pinned advert while pinned absent
+                    [other_dev, pinned_dev],  # non-pinned advert while pinned present
+                ],
             ),
             patch.object(
                 bluetooth, "async_register_callback", side_effect=_capture_register
@@ -356,33 +360,45 @@ class TestAsyncSetupEntryAdapterPinning:
         ):
             result = await async_setup_entry(hass, entry)
 
-        assert result is True
-        mock_device.set_on_demand.assert_called_once_with(True)
-        assert coord_cls.call_args.kwargs["on_demand"] is True
-        assert coord_cls.call_args.kwargs["config_entry"] is entry
+            assert result is True
+            mock_device.set_on_demand.assert_called_once_with(True)
+            assert coord_cls.call_args.kwargs["on_demand"] is True
+            assert coord_cls.call_args.kwargs["config_entry"] is entry
 
-        update_cb, _ = registered_callbacks[0]
-        # Non-pinned scanner advert must NOT call async_handle_advertisement
-        update_cb(
-            MagicMock(
+            update_cb, _ = registered_callbacks[0]
+            other_info = MagicMock(
                 source=other_addr,
                 device=other_dev.ble_device,
                 advertisement=other_dev.advertisement,
-            ),
-            bluetooth.BluetoothChange.ADVERTISEMENT,
-        )
-        mock_coordinator.async_handle_advertisement.assert_not_called()
+            )
+            # Non-pinned scanner advert with pinned adapter absent must NOT update or notify coordinator
+            update_cb(other_info, bluetooth.BluetoothChange.ADVERTISEMENT)
+            mock_device.set_ble_device_and_advertisement_data.assert_not_called()
+            mock_coordinator.async_handle_advertisement.assert_not_called()
 
-        # Pinned scanner advert MUST call async_handle_advertisement
-        update_cb(
-            MagicMock(
-                source=pinned_addr,
-                device=pinned_dev.ble_device,
-                advertisement=pinned_dev.advertisement,
-            ),
-            bluetooth.BluetoothChange.ADVERTISEMENT,
-        )
-        mock_coordinator.async_handle_advertisement.assert_called_once()
+            # Non-pinned scanner advert with pinned adapter present refreshes from pinned adapter and notifies coordinator
+            update_cb(other_info, bluetooth.BluetoothChange.ADVERTISEMENT)
+            mock_device.set_ble_device_and_advertisement_data.assert_called_once_with(
+                pinned_dev.ble_device, pinned_dev.advertisement
+            )
+            mock_coordinator.async_handle_advertisement.assert_called_once()
+
+            mock_device.set_ble_device_and_advertisement_data.reset_mock()
+            mock_coordinator.async_handle_advertisement.reset_mock()
+
+            # Direct pinned scanner advert updates and calls async_handle_advertisement
+            update_cb(
+                MagicMock(
+                    source=pinned_addr,
+                    device=pinned_dev.ble_device,
+                    advertisement=pinned_dev.advertisement,
+                ),
+                bluetooth.BluetoothChange.ADVERTISEMENT,
+            )
+            mock_device.set_ble_device_and_advertisement_data.assert_called_once_with(
+                pinned_dev.ble_device, pinned_dev.advertisement
+            )
+            mock_coordinator.async_handle_advertisement.assert_called_once()
 
     async def test_unload_calls_coordinator_async_shutdown(self) -> None:
         hass = MagicMock()

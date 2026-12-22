@@ -138,6 +138,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GimdowBLEConfigEntry) ->
                     device.set_ble_device_and_advertisement_data(
                         scanner_dev.ble_device, scanner_dev.advertisement
                     )
+                    coordinator.async_handle_advertisement()
                     return
             return
 
